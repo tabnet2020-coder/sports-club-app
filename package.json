@@ -1,0 +1,27 @@
+{
+  "name": "sports-club-vite",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "نظام إدارة النادي الرياضي (نادي اللياقة الذكي) - Vite PWA + Supabase",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "lint": "eslint \"src/**/*.js\" \"tests/**/*.js\"",
+    "format": "prettier --write \"src/**/*.{js,css,html}\" \"tests/**/*.js\"",
+    "test": "jest"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.45.4"
+  },
+  "devDependencies": {
+    "@babel/preset-env": "^7.25.0",
+    "babel-jest": "^29.7.0",
+    "eslint": "^8.57.0",
+    "eslint-config-prettier": "^9.1.0",
+    "jest": "^29.7.0",
+    "prettier": "^3.3.3",
+    "vite": "^5.4.8"
+  }
+}

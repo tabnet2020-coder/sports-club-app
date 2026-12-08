@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'smart-fitness-club-v7';
+const CACHE_VERSION = 'smart-fitness-club-v10';
 const OFFLINE_URL = '/offline.html';
 const PRECACHE_URLS = [
   '/',

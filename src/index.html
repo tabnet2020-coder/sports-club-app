@@ -21,6 +21,7 @@
 
   <!-- Libraries: QRCode, SheetJS (Excel), Html5-QRCode -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
 
@@ -86,7 +87,7 @@
 
       <!-- Club Hero Card -->
       <div class="public-hero">
-        <div class="hero-logo secret-tap-target" onclick="handleSecretTap()">🏋️</div>
+        <div class="hero-logo secret-tap-target" id="pubHeroLogoBox" onclick="handleSecretTap()">🏋️</div>
         <h1 id="pubClubName">نادي اللياقة الذكي</h1>
         <p id="pubClubTagline">صحتك ولياقتك تبدأ بخطوة ذكية كل يوم</p>
         <div class="public-actions">
@@ -124,7 +125,7 @@
     <header class="topbar">
       <div class="topbar-inner">
         <div class="brand">
-          <div class="brand-logo secret-tap-target" onclick="handleSecretTap()">🏋️</div>
+          <div class="brand-logo secret-tap-target" id="headerLogoBox" onclick="handleSecretTap()">🏋️</div>
           <div>
             <h1>
               <span id="headerClubName">نادي اللياقة الذكي</span>
@@ -351,8 +352,8 @@
               <div class="form-group"><label>السمانة اليسرى (سم)</label><input type="number" step="0.1" id="mCalfLeft" placeholder="0" /></div>
             </div>
 
-            <div class="form-section-title">4️⃣ موعد التمارين واسم المدربة</div>
-            <div class="grid-2">
+            <div class="form-section-title">4️⃣ موعد التمارين ومدة باقة الاشتراك</div>
+            <div class="grid-3">
               <div class="form-group">
                 <label>فترة التمارين *</label>
                 <select id="mShift" required>
@@ -364,6 +365,28 @@
                 <label>اسم المدرب / المدربة *</label>
                 <input type="text" id="mCoach" list="coachesDatalist" required placeholder="مثال: كابتن أمل" />
                 <datalist id="coachesDatalist"></datalist>
+              </div>
+              <div class="form-group">
+                <label>نوع باقة الاشتراك *</label>
+                <select id="mPackageType" onchange="recalcSubscriptionEndDate()">
+                  <option value="شهري (30 يوم)">شهري (30 يوم)</option>
+                  <option value="3 أشهر (90 يوم)">3 أشهر (90 يوم)</option>
+                  <option value="6 أشهر (180 يوم)">6 أشهر (180 يوم)</option>
+                  <option value="سنوي (365 يوم)">سنوي (365 يوم)</option>
+                  <option value="باقة حصص محددة">باقة حصص محددة</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>تاريخ بداية الاشتراك *</label>
+                <input type="date" id="mStartDate" onchange="recalcSubscriptionEndDate()" />
+              </div>
+              <div class="form-group">
+                <label>تاريخ انتهاء الاشتراك (تلقائي / قابل للتعديل)</label>
+                <input type="date" id="mEndDate" />
+              </div>
+              <div class="form-group" id="mSessionsGroup" style="display:none;">
+                <label>عدد الحصص في الباقة</label>
+                <input type="number" min="1" max="365" id="mSessionsTotal" value="12" />
               </div>
             </div>
 
@@ -427,12 +450,24 @@
             </div>
           </div>
 
+          <!-- Expiring / Expired Subscriptions Quick Alert Strip -->
+          <div class="expiring-alert-strip" id="expiringMembersStrip">
+            <span id="expiringMembersStripText">⏳ تنبيه الاشتراكات المنتهية أو التي تنتهي قريباً</span>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary btn-sm" onclick="document.getElementById('filterSubStatus').value='expiring'; renderMembersTable();">⏳ عرض المنتهية قريباً</button>
+              <button type="button" class="btn btn-danger btn-sm" onclick="document.getElementById('filterSubStatus').value='expired'; renderMembersTable();">⛔ عرض المنتهية</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById('filterSubStatus').value=''; renderMembersTable();">عرض الكل</button>
+            </div>
+          </div>
+
           <div class="grid-4" style="margin-bottom:14px;">
             <input type="text" id="searchMember" placeholder="🔍 ابحث بالاسم أو الهاتف أو الباركود..." oninput="renderMembersTable()" />
-            <select id="filterShift" onchange="renderMembersTable()">
-              <option value="">كل الفترات</option>
-              <option value="صباحي">الفترة الصباحية</option>
-              <option value="مسائي">الفترة المسائية</option>
+            <select id="filterSubStatus" onchange="renderMembersTable()">
+              <option value="">كل حالات الاشتراك</option>
+              <option value="active">✅ ساري المفعول</option>
+              <option value="expiring">⏳ ينتهي خلال 3 أيام</option>
+              <option value="expired">⛔ منتهي الصلاحية</option>
+              <option value="frozen">❄️ مجمّد مؤقتاً</option>
             </select>
             <select id="filterPayment" onchange="renderMembersTable()">
               <option value="">كل الحالات المالية</option>
@@ -451,13 +486,12 @@
                 <tr>
                   <th>الباركود</th>
                   <th>الاسم</th>
-                  <th>العمر</th>
                   <th>الهاتف</th>
-                  <th>الفترة</th>
-                  <th>المدربة</th>
-                  <th>المدفوع / الإجمالي</th>
-                  <th>الحالة المالية</th>
-                  <th>إجراءات</th>
+                  <th>الفترة / المدرب</th>
+                  <th>الباقة والانتهاء</th>
+                  <th>حالة الاشتراك</th>
+                  <th>المدفوع / المتبقي</th>
+                  <th>إجراءات سريعة</th>
                 </tr>
               </thead>
               <tbody id="membersTbody"></tbody>
@@ -658,10 +692,16 @@
             <div class="grid-4">
               <div class="form-group">
                 <label>نوع الحركة *</label>
-                <select id="finTxType" required>
+                <select id="finTxType" required onchange="onFinanceItemSelectChange()">
                   <option value="مبيعات">مبيعات (مكملات / مياه / ملابس...)</option>
                   <option value="مشتريات">مشتريات (أجهزة / بضائع / مستلزمات)</option>
                   <option value="مصروفات">مصروفات (إيجار / كهرباء / صيانة / رواتب)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>ربط بصنف من المخزون (اختياري)</label>
+                <select id="finInventorySelect" onchange="onFinanceItemSelectChange()">
+                  <option value="">— إدخال يدوي حر —</option>
                 </select>
               </div>
               <div class="form-group">
@@ -773,10 +813,94 @@
                   <th>الإجمالي</th>
                   <th>طريقة الدفع</th>
                   <th>ملاحظات</th>
-                  <th>حذف</th>
+                  <th>إجراءات</th>
                 </tr>
               </thead>
               <tbody id="financeTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Inventory & POS Stock Card -->
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">📦 إدارة المخزون والأصناف (مرتبطة تلقائياً بالمبيعات والمشتريات)</h2>
+          </div>
+          <form id="inventoryForm" onsubmit="saveInventoryItem(event)" class="grid-4" style="align-items:end;margin-bottom:14px;">
+            <div class="form-group">
+              <label>اسم الصنف *</label>
+              <input type="text" id="invItemName" required placeholder="مثال: واي بروتين / مياه معدنية..." />
+            </div>
+            <div class="form-group">
+              <label>التصنيف</label>
+              <select id="invItemCategory">
+                <option value="مكملات ومشروبات">مكملات ومشروبات</option>
+                <option value="أجهزة ومعدات رياضية">أجهزة ومعدات رياضية</option>
+                <option value="ملابس وإكسسوارات">ملابس وإكسسوارات</option>
+                <option value="أخرى">أخرى</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>الكمية المتوفرة *</label>
+              <input type="number" step="1" min="0" id="invItemQty" value="10" required />
+            </div>
+            <div class="form-group">
+              <label>سعر الشراء (د.ل)</label>
+              <input type="number" step="0.5" min="0" id="invItemBuyPrice" value="0" />
+            </div>
+            <div class="form-group">
+              <label>سعر البيع (د.ل) *</label>
+              <input type="number" step="0.5" min="0" id="invItemSellPrice" value="0" required />
+            </div>
+            <div class="form-group">
+              <label>حد التنبيه بنفاد المخزون</label>
+              <input type="number" step="1" min="0" id="invItemMinAlert" value="3" />
+            </div>
+            <div style="grid-column: span 2;">
+              <button type="submit" class="btn btn-success" style="width:100%;">➕ حفظ الصنف في المخزون</button>
+            </div>
+          </form>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>اسم الصنف</th>
+                  <th>التصنيف</th>
+                  <th>الكمية المتوفرة</th>
+                  <th>سعر الشراء</th>
+                  <th>سعر البيع</th>
+                  <th>حالة المخزون</th>
+                  <th>إجراءات</th>
+                </tr>
+              </thead>
+              <tbody id="inventoryTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Official Payment Receipts Archive Card -->
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">🗂️ أرشيف الإيصالات المالية الرسمية الصادرة</h2>
+          </div>
+          <div style="margin-bottom:12px;">
+            <input type="text" id="receiptArchiveSearch" placeholder="🔍 ابحث برقم الإيصال (REC-...) أو اسم المشترك أو البيان..." oninput="renderReceiptsArchiveTable()" />
+          </div>
+          <div class="table-wrap" style="max-height:340px;overflow-y:auto;">
+            <table>
+              <thead>
+                <tr>
+                  <th>رقم الإيصال</th>
+                  <th>التاريخ والوقت</th>
+                  <th>نوع السند</th>
+                  <th>الطرف / البيان</th>
+                  <th>المدفوع (د.ل)</th>
+                  <th>المتبقي</th>
+                  <th>طباعة وتصدير</th>
+                </tr>
+              </thead>
+              <tbody id="receiptsArchiveTbody"></tbody>
             </table>
           </div>
         </div>
@@ -892,6 +1016,7 @@
             <button class="btn btn-primary btn-sm" id="portalPrintCardBtn">🖨️ طباعة بطاقة العضوية (A4)</button>
           </div>
           <div id="memberPortalBody"></div>
+          <div id="memberPortalProgressBox" style="margin-top:16px;"></div>
         </div>
 
         <div class="card">
@@ -981,7 +1106,7 @@
         <button class="btn btn-secondary btn-sm" onclick="closeModal('aboutModal')">✖</button>
       </div>
       <div class="about-card-box">
-        <div class="about-avatar secret-tap-target" onclick="handleSecretTap()">🏋️</div>
+        <div class="about-avatar secret-tap-target" id="aboutLogoBox" onclick="handleSecretTap()">🏋️</div>
         <h3 style="margin:0 0 4px;color:var(--primary-dark);" id="aboutClubTitle">نادي اللياقة الذكي</h3>
         <p style="margin:0 0 10px;font-size:0.88rem;color:var(--muted);">نظام متكامل لإدارة الأندية الرياضية والمشتركين والتغذية والمالية</p>
         <div style="display:inline-flex;align-items:center;gap:6px;padding:6px 14px;border-radius:999px;background:var(--surface);border:1px solid var(--border);font-size:0.84rem;font-weight:700;">
@@ -1015,11 +1140,18 @@
         <label>اسم النادي:</label>
         <input type="text" id="inputClubName" />
       </div>
-      <div class="form-group" style="margin-bottom:16px;">
+      <div class="form-group" style="margin-bottom:12px;">
         <label>الشعار / الوصف المختصر:</label>
         <input type="text" id="inputClubTagline" />
       </div>
-      <button class="btn btn-primary" onclick="saveClubBrand()">💾 حفظ التغييرات</button>
+      <div class="form-group" style="margin-bottom:16px;">
+        <label>صورة شعار النادي (تُرفق تلقائياً مع كل ورقة Excel وإيصالات الدفع):</label>
+        <input type="file" id="inputClubLogoFile" accept="image/*" />
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-primary" onclick="saveClubBrand()">💾 حفظ التغييرات</button>
+        <button type="button" class="btn btn-secondary" onclick="resetClubLogoToDefault()">🔄 استعادة الشعار الافتراضي</button>
+      </div>
     </div>
   </div>
 
@@ -1447,6 +1579,86 @@
             </div>
           </div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Official Financial Payment Receipt (إيصال مالي عند الدفع) -->
+  <div class="modal-backdrop" id="paymentReceiptModal">
+    <div class="modal modal-lg">
+      <div class="card-header">
+        <h3 class="card-title">🧾 إيصال مالي رسمي</h3>
+        <button class="btn btn-secondary btn-sm" onclick="closeModal('paymentReceiptModal')">✖</button>
+      </div>
+
+      <div id="paymentReceiptContent"></div>
+
+      <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary" onclick="printCurrentReceipt()">🖨️ طباعة الإيصال (A4)</button>
+        <button type="button" class="btn btn-secondary" onclick="printCurrentReceiptThermal80mm()">🧾 طباعة حرارية (80mm)</button>
+        <button type="button" class="btn btn-success" onclick="exportCurrentReceiptExcel()">📊 تصدير الإيصال (Excel مع الشعار)</button>
+        <button type="button" class="btn btn-secondary" onclick="shareCurrentReceiptWhatsApp()">💬 مشاركة عبر واتساب</button>
+        <button type="button" class="btn btn-secondary" onclick="closeModal('paymentReceiptModal')">إغلاق</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Member Measurements & Weight Progress History Chart -->
+  <div class="modal-backdrop" id="measurementsHistoryModal">
+    <div class="modal modal-lg">
+      <div class="card-header">
+        <h3 class="card-title" id="measHistoryTitle">📈 سجل تطور الوزن والقياسات البدنية</h3>
+        <button class="btn btn-secondary btn-sm" onclick="closeModal('measurementsHistoryModal')">✖</button>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
+        <label style="margin:0;">اختر المؤشر للرسم البياني:</label>
+        <select id="progressMetricSelect" onchange="renderActiveMemberProgressChart()" style="max-width:240px;">
+          <option value="weight">الوزن (كجم)</option>
+          <option value="waist">الخصر (سم)</option>
+          <option value="upperAbdomen">البطن العلوية (سم)</option>
+          <option value="lowerAbdomen">البطن السفلية (سم)</option>
+          <option value="chest">الصدر (سم)</option>
+          <option value="glutes">المؤخرة / الأرداف (سم)</option>
+          <option value="armRight">الذراع اليمنى (سم)</option>
+          <option value="thighRight">الفخذ الأيمن (سم)</option>
+          <option value="calfRight">السمانة اليمنى (سم)</option>
+        </select>
+      </div>
+      <div id="measHistoryChartContainer" class="progress-chart-wrap"></div>
+      <div class="table-wrap" style="max-height:300px;overflow-y:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>التاريخ</th>
+              <th>الوزن</th>
+              <th>BMI</th>
+              <th>الخصر</th>
+              <th>البطن العلوية</th>
+              <th>البطن السفلية</th>
+              <th>الصدر</th>
+              <th>الذراع (ي/ش)</th>
+              <th>الفخذ (ي/ش)</th>
+              <th>السمانة (ي/ش)</th>
+            </tr>
+          </thead>
+          <tbody id="measHistoryTbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: Detailed Coach Account Statement -->
+  <div class="modal-backdrop" id="coachStatementModal">
+    <div class="modal modal-lg">
+      <div class="card-header">
+        <h3 class="card-title" id="coachStatementTitle">📄 كشف حساب تفصيلي للمدرب</h3>
+        <button class="btn btn-secondary btn-sm" onclick="closeModal('coachStatementModal')">✖</button>
+      </div>
+      <div id="coachStatementBody"></div>
+      <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary" onclick="printCoachStatementA4()">🖨️ طباعة الكشف (A4)</button>
+        <button type="button" class="btn btn-success" onclick="exportActiveCoachStatementExcel()">📊 تصدير Excel (مع شعار النادي)</button>
+        <button type="button" class="btn btn-secondary" onclick="closeModal('coachStatementModal')">إغلاق</button>
       </div>
     </div>
   </div>

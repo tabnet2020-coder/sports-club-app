@@ -1,10 +1,15 @@
-/* global QRCode, XLSX, Html5Qrcode */
+/* global QRCode, XLSX, Html5Qrcode, ExcelJS */
 import {
+  addDaysToIsoDate,
   calculateBMI,
   calculateRemaining,
+  computeSubscriptionStatus,
   generateSerialKey,
+  hashPassword,
   hashSerial,
-  normalizeDigits
+  normalizeDigits,
+  PACKAGE_DURATIONS,
+  verifyPasswordMatch
 } from './utils/core.js';
 import {
   clearElectronicCertificate,
@@ -39,10 +44,25 @@ import {
   isCloudEnabled,
   saveRuntimeSupabaseConfig
 ,
+  cloudAddMeasurementHistory,
   cloudDeleteFinanceTx,
+  cloudDeleteInventoryItem,
   cloudSaveCoachRate,
-  cloudUpsertFinanceTx
+  cloudUpsertFinanceTx,
+  cloudUpsertInventoryItem,
+  cloudUpsertReceipt,
+  isRealtimeConnected,
+  subscribeToCloudRealtime
 } from './utils/supabaseClient.js';
+import {
+  amountToArabicWords,
+  exportCoachStatementExcelA4,
+  exportFinanceExcelA4,
+  exportMembersExcelA4,
+  exportPaymentReceiptExcelA4,
+  exportVisitorLogExcelA4,
+  getClubLogoDataUrl
+} from './utils/excelExport.js';
 
 // ==================== SECURITY & ACTIVATION CONFIG ====================
     const KEYS = {
@@ -56,7 +76,9 @@ import {
       FINANCE: 'sfc_finance_tx_v1',
       COACH_RATES: 'sfc_coach_rates_v1',
       CLUB_REGISTRY: 'sfc_club_registry_v1',
-      LAST_BACKUP: 'sfc_last_backup_at_v1'
+      LAST_BACKUP: 'sfc_last_backup_at_v1',
+      RECEIPTS: 'sfc_payment_receipts_v1',
+      INVENTORY: 'sfc_club_inventory_v1'
     };
 
     const VISITOR_PASS = 'tabzed6699';
@@ -97,7 +119,8 @@ import {
       tagline: 'صحتك ولياقتك تبدأ بخطوة ذكية كل يوم',
       address: 'سبها، ليبيا',
       mapUrl: '',
-      appUrl: window.location.href
+      appUrl: window.location.href,
+      logoDataUrl: ''
     };
 
     const DEFAULT_ADMIN = {
@@ -149,6 +172,8 @@ import {
       visitors: JSON.parse(localStorage.getItem(KEYS.VISITORS) || '[]'),
       financeTx: JSON.parse(localStorage.getItem(KEYS.FINANCE) || '[]'),
       coachRates: JSON.parse(localStorage.getItem(KEYS.COACH_RATES) || '{}'),
+      receipts: JSON.parse(localStorage.getItem(KEYS.RECEIPTS) || '[]'),
+      inventory: JSON.parse(localStorage.getItem(KEYS.INVENTORY) || '[]'),
       license: JSON.parse(localStorage.getItem(KEYS.LICENSE) || 'null'),
       activeUser: JSON.parse(sessionStorage.getItem(KEYS.SESSION_USER) || 'null'),
       currentIp: null,
@@ -167,6 +192,8 @@ import {
       localStorage.setItem(KEYS.VISITORS, JSON.stringify(state.visitors));
       localStorage.setItem(KEYS.FINANCE, JSON.stringify(state.financeTx));
       localStorage.setItem(KEYS.COACH_RATES, JSON.stringify(state.coachRates));
+      localStorage.setItem(KEYS.RECEIPTS, JSON.stringify(state.receipts.slice(0, 300)));
+      localStorage.setItem(KEYS.INVENTORY, JSON.stringify(state.inventory));
       if (state.license) localStorage.setItem(KEYS.LICENSE, JSON.stringify(state.license));
       else localStorage.removeItem(KEYS.LICENSE);
       if (state.activeUser) sessionStorage.setItem(KEYS.SESSION_USER, JSON.stringify(state.activeUser));
@@ -331,8 +358,21 @@ import {
         if (cloudData.visitors) state.visitors = cloudData.visitors;
         if (cloudData.financeTx) state.financeTx = cloudData.financeTx;
         if (cloudData.coachRates) state.coachRates = { ...state.coachRates, ...cloudData.coachRates };
+        if (cloudData.receipts) state.receipts = cloudData.receipts;
+        if (cloudData.inventory) state.inventory = cloudData.inventory;
         persist();
-        if (badge) badge.textContent = '☁️ متصل بسحابة Supabase';
+        subscribeToCloudRealtime(() => {
+          syncFromCloud(false).then((updated) => {
+            if (updated && document.getElementById('appShell')?.classList.contains('unlocked')) {
+              renderAll();
+            }
+          });
+        });
+        if (badge) {
+          badge.textContent = isRealtimeConnected()
+            ? '⚡ متصل لحظياً بسحابة Supabase'
+            : '☁️ متصل بسحابة Supabase';
+        }
         if (showNotification) showToast('☁️ تمت المزامنة مع السحابة بنجاح');
         return true;
       }
@@ -438,6 +478,13 @@ import {
 
     function renderPublicHome() {
       document.title = state.club.name;
+            const logoHtml = state.club.logoDataUrl
+        ? `<img src="${state.club.logoDataUrl}" alt="شعار النادي" />`
+        : '🏋️';
+      ['headerLogoBox', 'pubHeroLogoBox', 'aboutLogoBox'].forEach((boxId) => {
+        const box = document.getElementById(boxId);
+        if (box) box.innerHTML = logoHtml;
+      });
       document.getElementById('pubClubName').textContent = state.club.name;
       document.getElementById('pubClubTagline').textContent = state.club.tagline;
       document.getElementById('pubAddressText').textContent = state.club.address;
@@ -660,6 +707,13 @@ import {
 
     function renderClubUI() {
       document.title = state.club.name + ' - إدارة النادي الرياضي';
+            const logoHtml = state.club.logoDataUrl
+        ? `<img src="${state.club.logoDataUrl}" alt="شعار النادي" />`
+        : '🏋️';
+      ['headerLogoBox', 'pubHeroLogoBox', 'aboutLogoBox'].forEach((boxId) => {
+        const box = document.getElementById(boxId);
+        if (box) box.innerHTML = logoHtml;
+      });
       document.getElementById('headerClubName').textContent = state.club.name;
       document.getElementById('headerClubTagline').textContent = state.club.tagline;
       document.getElementById('dashAddressText').textContent = state.club.address;
@@ -706,21 +760,52 @@ import {
     function openClubSettingsModal() {
       document.getElementById('inputClubName').value = state.club.name;
       document.getElementById('inputClubTagline').value = state.club.tagline;
+      const fileInp = document.getElementById('inputClubLogoFile');
+      if (fileInp) fileInp.value = '';
       document.getElementById('clubSettingsModal').classList.add('open');
     }
 
-    function saveClubBrand() {
+    async function saveClubBrand() {
       const name = document.getElementById('inputClubName').value.trim();
       const tagline = document.getElementById('inputClubTagline').value.trim();
       if (!name) return showToast('يرجى إدخال اسم النادي');
       state.club.name = name;
       state.club.tagline = tagline || DEFAULT_CLUB.tagline;
+
+      const fileInp = document.getElementById('inputClubLogoFile');
+      const file = fileInp && fileInp.files && fileInp.files[0];
+      if (file) {
+        try {
+          state.club.logoDataUrl = await compressImageFile(file, 256, 0.85);
+        } catch (_) {
+          showToast('⚠️ تعذر قراءة صورة الشعار، تم حفظ الاسم فقط');
+        }
+      }
+
       persist();
-      cloudSaveClub(state.club).catch(() => {});
+      cloudSaveClub(state.club)
+        .then((res) => {
+          if (res && res.logoUrl && res.logoUrl !== state.club.logoDataUrl) {
+            state.club.logoDataUrl = res.logoUrl;
+            persist();
+            renderClubUI();
+            renderPublicHome();
+          }
+        })
+        .catch(() => {});
       renderClubUI();
+      renderPublicHome();
       closeModal('clubSettingsModal');
-      logVisitorAction('تحديث اسم النادي إلى: ' + name);
-      showToast('تم تحديث اسم النادي بنجاح');
+      logVisitorAction('تحديث اسم النادي وشعاره إلى: ' + name);
+      showToast('✅ تم تحديث اسم النادي وشعاره بنجاح');
+    }
+
+    function resetClubLogoToDefault() {
+      state.club.logoDataUrl = '';
+      persist();
+      renderClubUI();
+      renderPublicHome();
+      showToast('🔄 تم استعادة الشعار الافتراضي للنادي');
     }
 
     function saveClubLocation() {
@@ -776,9 +861,15 @@ import {
       document.getElementById('memberForm').reset();
       document.getElementById('editMemberId').value = '';
       document.getElementById('regFormTitle').textContent = '📝 استمارة تسجيل مشترك جديد';
-    document.getElementById('mPayDate').value = new Date().toISOString().split('T')[0];
-    const finDateEl = document.getElementById('finTxDate');
-    if (finDateEl) finDateEl.value = new Date().toISOString().split('T')[0];
+      const todayIso = new Date().toISOString().split('T')[0];
+      document.getElementById('mPayDate').value = todayIso;
+      const pkgEl = document.getElementById('mPackageType');
+      if (pkgEl) pkgEl.value = 'شهري (30 يوم)';
+      const stEl = document.getElementById('mStartDate');
+      if (stEl) stEl.value = todayIso;
+      recalcSubscriptionEndDate();
+      const finDateEl = document.getElementById('finTxDate');
+      if (finDateEl) finDateEl.value = todayIso;
       document.getElementById('mBmiDisplay').value = '';
       toggleDiseaseFields();
       toggleInjuryFields();
@@ -822,6 +913,21 @@ import {
         },
         shift: document.getElementById('mShift').value,
         coach: document.getElementById('mCoach').value.trim(),
+        packageType: document.getElementById('mPackageType')?.value || 'شهري (30 يوم)',
+        startDate:
+          document.getElementById('mStartDate')?.value ||
+          document.getElementById('mPayDate').value ||
+          new Date().toISOString().split('T')[0],
+        endDate:
+          document.getElementById('mEndDate')?.value ||
+          addDaysToIsoDate(
+            document.getElementById('mStartDate')?.value || new Date().toISOString().split('T')[0],
+            30
+          ),
+        sessionsTotal: Number(document.getElementById('mSessionsTotal')?.value) || 0,
+        sessionsUsed: 0,
+        frozenDays: 0,
+        frozenUntil: '',
         totalFee,
         paidAmount,
         remaining: Math.max(0, totalFee - paidAmount),
@@ -833,16 +939,33 @@ import {
         createdAt: new Date().toISOString()
       };
 
+      const histSnap = {
+        id: 'HIST-' + Date.now(),
+        recordedAt: new Date().toISOString().split('T')[0],
+        weight: memberData.weight,
+        height: memberData.height,
+        bmi: memberData.bmi,
+        measurements: { ...memberData.measurements }
+      };
+
       if (editId) {
         const idx = state.members.findIndex(m => m.id === editId);
         if (idx !== -1) {
-          memberData.plan = state.members[idx].plan || null;
-          memberData.sharedImages = state.members[idx].sharedImages || [];
+          const prev = state.members[idx];
+          memberData.plan = prev.plan || null;
+          memberData.sharedImages = prev.sharedImages || [];
+          memberData.sessionsUsed = prev.sessionsUsed || 0;
+          memberData.frozenDays = prev.frozenDays || 0;
+          memberData.frozenUntil = prev.frozenUntil || '';
+          const prevHist = Array.isArray(prev.measurementsHistory) ? [...prev.measurementsHistory] : [];
+          prevHist.push(histSnap);
+          memberData.measurementsHistory = prevHist;
           state.members[idx] = memberData;
         }
-        logVisitorAction('تعديل بيانات مشترك: ' + memberData.name);
-        showToast('تم تحديث بيانات المشترك بنجاح');
+        logVisitorAction('تعديل بيانات مشترك وتسجيل قياس جديد: ' + memberData.name);
+        showToast('تم تحديث بيانات المشترك وأرشفة القياسات الجديدة');
       } else {
+        memberData.measurementsHistory = [histSnap];
         state.members.unshift(memberData);
         logVisitorAction('تسجيل مشترك جديد: ' + memberData.name);
         showToast('تم تسجيل المشترك وإصدار الباركود: ' + memberData.id);
@@ -850,6 +973,7 @@ import {
 
       persist();
       const cloudRes = await cloudUpsertMember(memberData);
+      cloudAddMeasurementHistory(memberData.id, histSnap).catch(() => {});
       if (isCloudEnabled()) {
         if (cloudRes.ok) {
           showToast('☁️ تم حفظ بيانات المشترك ومزامنتها مع السحابة: ' + memberData.id);
@@ -859,7 +983,17 @@ import {
       }
       renderAll();
       resetRegistrationForm();
-      openMemberProfile(memberData.id);
+
+      if (paidAmount > 0) {
+        const receipt = buildMemberPaymentReceipt(
+          memberData,
+          paidAmount,
+          editId ? 'تجديد / دفعة اشتراك نادي رياضي' : 'اشتراك جديد في النادي الرياضي'
+        );
+        showPaymentReceiptModal(receipt);
+      } else {
+        openMemberProfile(memberData.id);
+      }
     }
 
     function editMember(id) {
@@ -896,6 +1030,22 @@ import {
       document.getElementById('mCalfLeft').value = ms.calfLeft && ms.calfLeft !== '-' ? ms.calfLeft : '';
       document.getElementById('mShift').value = m.shift;
       document.getElementById('mCoach').value = m.coach;
+      if (document.getElementById('mPackageType')) {
+        document.getElementById('mPackageType').value = m.packageType || 'شهري (30 يوم)';
+      }
+      if (document.getElementById('mStartDate')) {
+        document.getElementById('mStartDate').value = m.startDate || m.payDate || '';
+      }
+      if (document.getElementById('mEndDate')) {
+        document.getElementById('mEndDate').value = m.endDate || '';
+      }
+      if (document.getElementById('mSessionsTotal')) {
+        document.getElementById('mSessionsTotal').value = m.sessionsTotal || 12;
+      }
+      const sessGrp = document.getElementById('mSessionsGroup');
+      if (sessGrp) {
+        sessGrp.style.display = (m.packageType === 'باقة حصص محددة') ? 'flex' : 'none';
+      }
       document.getElementById('mTotalFee').value = m.totalFee;
       document.getElementById('mPaidAmount').value = m.paidAmount;
       calcRemaining();
@@ -920,42 +1070,87 @@ import {
 
     function renderMembersTable() {
       const q = (document.getElementById('searchMember').value || '').toLowerCase();
-      const shift = document.getElementById('filterShift').value;
+      const subFilter = document.getElementById('filterSubStatus')?.value || '';
       const pay = document.getElementById('filterPayment').value;
-
       const coachScope = (document.getElementById('filterCoachScope')?.value) || 'all';
-      const filtered = state.members.filter(m => {
-        const matchQ = m.name.toLowerCase().includes(q) || m.phone.includes(q) || m.id.toLowerCase().includes(q);
-        const matchShift = !shift || m.shift === shift;
+
+      // Update Expiring / Expired Alert Strip count
+      let expSoonCount = 0;
+      let expiredCount = 0;
+      state.members.forEach((m) => {
+        const st = computeSubscriptionStatus(m);
+        if (st.code === 'expiring_soon') expSoonCount++;
+        if (st.code === 'expired') expiredCount++;
+      });
+      const strip = document.getElementById('expiringMembersStrip');
+      const stripTxt = document.getElementById('expiringMembersStripText');
+      if (strip && stripTxt) {
+        if (expSoonCount > 0 || expiredCount > 0) {
+          stripTxt.textContent = `🔔 تنبيه الاشتراكات: يوجد (${expiredCount}) اشتراك منتهي و (${expSoonCount}) اشتراك ينتهي خلال 3 أيام.`;
+          strip.classList.add('show');
+        } else {
+          strip.classList.remove('show');
+        }
+      }
+
+      const filtered = state.members.filter((m) => {
+        const st = computeSubscriptionStatus(m);
+        const matchQ =
+          m.name.toLowerCase().includes(q) ||
+          m.phone.includes(q) ||
+          m.id.toLowerCase().includes(q);
+        const matchSub =
+          !subFilter ||
+          (subFilter === 'expiring' ? st.code === 'expiring_soon' : st.code === subFilter);
         const matchPay = !pay || (pay === 'paid' ? m.remaining <= 0 : m.remaining > 0);
-        const matchCoach = coachScope !== 'mine' || !state.activeUser || (m.coach || '').toLowerCase().includes((state.activeUser.fullName || '').toLowerCase());
-        return matchQ && matchShift && matchPay && matchCoach;
+        const matchCoach =
+          coachScope !== 'mine' ||
+          !state.activeUser ||
+          (m.coach || '').toLowerCase().includes((state.activeUser.fullName || '').toLowerCase());
+        return matchQ && matchSub && matchPay && matchCoach;
       });
 
       const tbody = document.getElementById('membersTbody');
       if (!filtered.length) {
-        tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:#64748b;padding:24px;">لا يوجد مشتركون مطابقون للبحث حالياً.</td></tr>';
+        tbody.innerHTML =
+          '<tr><td colspan="8" style="text-align:center;color:#64748b;padding:24px;">لا يوجد مشتركون مطابقون للبحث حالياً.</td></tr>';
         return;
       }
 
-      tbody.innerHTML = filtered.map(m => `
+      tbody.innerHTML = filtered
+        .map((m) => {
+          const st = computeSubscriptionStatus(m);
+          return `
         <tr>
           <td><strong>${m.id}</strong></td>
-          <td>${m.name}</td>
-          <td>${m.age}</td>
+          <td><strong>${m.name}</strong><div style="font-size:0.75rem;color:var(--muted);">${m.age} سنة</div></td>
           <td>${m.phone}</td>
-          <td><span class="badge badge-teal">${m.shift}</span></td>
-          <td>${m.coach}</td>
-          <td>${m.paidAmount} / ${m.totalFee} د.ل</td>
-          <td>${m.remaining <= 0 ? '<span class="badge badge-green">خالص</span>' : `<span class="badge badge-amber">متبقي ${m.remaining} د.ل</span>`}</td>
+          <td><span class="badge badge-teal">${m.shift}</span><div style="font-size:0.76rem;color:var(--muted);margin-top:2px;">${m.coach}</div></td>
+          <td><div style="font-weight:700;font-size:0.82rem;">${m.packageType || 'شهري (30 يوم)'}</div><div style="font-size:0.75rem;color:var(--muted);">ينتهي: ${st.endDate}</div></td>
+          <td><span class="badge ${st.badgeClass}">${st.label}</span></td>
+          <td>
+            <div>${m.paidAmount} / ${m.totalFee} د.ل</div>
+            ${
+              m.remaining <= 0
+                ? '<span class="badge badge-green">خالص</span>'
+                : `<span class="badge badge-amber">متبقي ${m.remaining} د.ل</span>`
+            }
+          </td>
           <td>
             <button class="btn btn-primary btn-sm" title="الملف الكامل" onclick="openMemberProfile('${m.id}')">👁️</button>
-            <button class="btn btn-success btn-sm" title="جدول التمرين والغذاء والصور" onclick="openMemberPlansTab('${m.id}')">🥗</button>
+            <button class="btn btn-success btn-sm" title="تجديد سريع للاشتراك + إيصال" onclick="quickRenewMemberSubscription('${m.id}')">🔄</button>
+            <button class="btn btn-secondary btn-sm" title="تجميد الاشتراك مؤقتاً" onclick="freezeMemberSubscription('${m.id}')">❄️</button>
+            <button class="btn btn-secondary btn-sm" title="تذكير تجديد عبر واتساب" onclick="sendWhatsAppRenewalReminder('${m.id}')">💬</button>
+            <button class="btn btn-secondary btn-sm" title="منحنى تطور الوزن والقياسات" onclick="openMemberProgressHistory('${m.id}')">📈</button>
+            <button class="btn btn-secondary btn-sm" title="إيصال مالي / تسجيل دفعة" onclick="openMemberReceiptOrPayment('${m.id}')">🧾</button>
+            <button class="btn btn-secondary btn-sm" title="جدول التمرين والغذاء والصور" onclick="openMemberPlansTab('${m.id}')">🥗</button>
             <button class="btn btn-secondary btn-sm" title="تعديل" onclick="editMember('${m.id}')">✏️</button>
             <button class="btn btn-danger btn-sm" title="حذف" onclick="deleteMember('${m.id}')">🗑️</button>
           </td>
         </tr>
-      `).join('');
+      `;
+        })
+        .join('');
     }
 
     function openMemberProfile(id) {
@@ -999,8 +1194,9 @@ import {
         <div class="form-section-title">البيانات المالية</div>
         <p style="margin:6px 0;">الإجمالي: <strong>${m.totalFee} د.ل</strong> | المدفوع: <strong>${m.paidAmount} د.ل</strong> | المتبقي: <strong>${m.remaining} د.ل</strong> | طريقة الدفع: <strong>${m.paymentMethod}</strong> (${m.payDate})</p>
         <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap;">
-          <button class="btn btn-success" onclick="closeModal('memberProfileModal'); openMemberPlansTab('${m.id}')">🥗 جدول التمرين والتغذية والصور</button>
-          <button class="btn btn-primary" onclick="printMemberCard('${m.id}')">🖨️ طباعة بطاقة العضوية (A4)</button>
+          <button class="btn btn-success" onclick="closeModal('memberProfileModal'); openMemberReceiptOrPayment('${m.id}')">🧾 إصدار إيصال مالي / تسجيل دفعة</button>
+          <button class="btn btn-primary" onclick="closeModal('memberProfileModal'); openMemberPlansTab('${m.id}')">🥗 جدول التمرين والتغذية والصور</button>
+          <button class="btn btn-secondary" onclick="printMemberCard('${m.id}')">🖨️ طباعة بطاقة العضوية (A4)</button>
           <button class="btn btn-secondary" onclick="closeModal('memberProfileModal')">إغلاق</button>
         </div>
       `;
@@ -1054,16 +1250,69 @@ import {
     }
 
     // ==================== BARCODE CHECK-IN & ATTENDANCE ====================
+    function playScanBeep(isOk = true) {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = isOk ? 'sine' : 'sawtooth';
+        osc.frequency.setValueAtTime(isOk ? 880 : 260, ctx.currentTime);
+        if (isOk) {
+          osc.frequency.setValueAtTime(1175, ctx.currentTime + 0.11);
+        } else {
+          osc.frequency.setValueAtTime(190, ctx.currentTime + 0.14);
+        }
+        gain.gain.setValueAtTime(0.14, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.28);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.29);
+      } catch (_) {}
+    }
+
     function checkInByBarcode(codeOverride) {
-      const code = (codeOverride || document.getElementById('manualBarcodeInput').value || '').trim();
+      const code = normalizeDigits(codeOverride || document.getElementById('manualBarcodeInput').value || '').trim();
       if (!code) return showToast('يرجى إدخال أو مسح رمز الباركود');
-      const m = state.members.find(x => x.id.toLowerCase() === code.toLowerCase());
+      const m = state.members.find((x) => x.id.toLowerCase() === code.toLowerCase());
       const box = document.getElementById('scanResultBox');
       if (!m) {
+        playScanBeep(false);
         box.innerHTML = `<div style="color:#dc2626;font-weight:800;">❌ لم يتم العثور على مشترك بهذا الباركود: ${code}</div>`;
         return;
       }
 
+      const subStatus = computeSubscriptionStatus(m);
+      const isBlocked = subStatus.code === 'expired' || subStatus.code === 'frozen';
+
+      if (isBlocked) {
+        playScanBeep(false);
+        box.innerHTML = `
+          <div style="text-align:right;background:#fef2f2;padding:16px;border-radius:12px;border:2px solid #f87171;">
+            <h3 style="margin:0 0 8px;color:#dc2626;">⛔ تنبيه: لا يمكن تسجيل الدخول — ${subStatus.label}</h3>
+            <p style="margin:4px 0;"><strong>الاسم:</strong> ${m.name} (${m.id})</p>
+            <p style="margin:4px 0;"><strong>الباقة:</strong> ${m.packageType || 'شهري'} | <strong>تاريخ الانتهاء:</strong> ${subStatus.endDate}</p>
+            <p style="margin:4px 0;"><strong>الحالة المالية:</strong> ${m.remaining <= 0 ? 'خالص الدفع' : 'متبقي ' + m.remaining + ' د.ل'}</p>
+            <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn btn-success btn-sm" onclick="quickRenewMemberSubscription('${m.id}')">🔄 تجديد الاشتراك الآن + إيصال</button>
+              <button class="btn btn-secondary btn-sm" onclick="sendWhatsAppRenewalReminder('${m.id}')">💬 إرسال تذكير واتساب</button>
+              <button class="btn btn-primary btn-sm" onclick="openMemberProfile('${m.id}')">👁️ الملف الكامل</button>
+            </div>
+          </div>
+        `;
+        document.getElementById('manualBarcodeInput').value = '';
+        showToast('⛔ اشتراك المشترك منتهي أو مجمّد!');
+        return;
+      }
+
+      if (m.packageType === 'باقة حصص محددة' && Number(m.sessionsTotal) > 0) {
+        m.sessionsUsed = (Number(m.sessionsUsed) || 0) + 1;
+        cloudUpsertMember(m).catch(() => {});
+      }
+
+      const updatedStatus = computeSubscriptionStatus(m);
       const record = {
         time: new Date().toLocaleString('ar-LY'),
         dateKey: new Date().toISOString().split('T')[0],
@@ -1075,7 +1324,9 @@ import {
       state.attendance.unshift(record);
       persist();
       cloudAddAttendance(record).catch(() => {});
+      playScanBeep(true);
       renderStats();
+      renderMembersTable();
       renderAttendanceTable();
       logVisitorAction('تسجيل حضور بالباركود: ' + m.name);
 
@@ -1083,9 +1334,13 @@ import {
         <div style="text-align:right;background:#f0fdfa;padding:16px;border-radius:12px;border:1.5px solid #99f6e4;">
           <h3 style="margin:0 0 8px;color:#059669;">✅ تم تسجيل الحضور بنجاح</h3>
           <p style="margin:4px 0;"><strong>الاسم:</strong> ${m.name} (${m.id})</p>
+          <p style="margin:4px 0;"><strong>حالة الاشتراك:</strong> <span class="badge ${updatedStatus.badgeClass}">${updatedStatus.label}</span> (ينتهي: ${updatedStatus.endDate})</p>
           <p style="margin:4px 0;"><strong>الفترة:</strong> ${m.shift} | <strong>المدربة:</strong> ${m.coach}</p>
           <p style="margin:4px 0;"><strong>الحالة المالية:</strong> ${m.remaining <= 0 ? 'خالص الدفع' : 'متبقي ' + m.remaining + ' د.ل'}</p>
-          <button class="btn btn-primary btn-sm" style="margin-top:8px;" onclick="openMemberProfile('${m.id}')">عرض الملف الكامل</button>
+          <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-primary btn-sm" onclick="openMemberProfile('${m.id}')">عرض الملف الكامل</button>
+            <button class="btn btn-success btn-sm" onclick="quickRenewMemberSubscription('${m.id}')">🔄 تجديد الاشتراك</button>
+          </div>
         </div>
       `;
       document.getElementById('manualBarcodeInput').value = '';
@@ -1214,7 +1469,7 @@ import {
       const staff = state.users.find(
         (u) =>
           normalizeDigits(u.username).trim().toLowerCase() === normUn &&
-          normalizeDigits(u.password).trim() === normPw
+          verifyPasswordMatch(u.password, normPw)
       );
       if (staff) return staff;
 
@@ -1222,7 +1477,7 @@ import {
         (m) =>
           (normalizeDigits(m.accountUsername).trim().toLowerCase() === normUn ||
             normalizeDigits(m.phone).trim().toLowerCase() === normUn) &&
-          normalizeDigits(m.accountPassword || '1234').trim() === normPw
+          verifyPasswordMatch(m.accountPassword || '1234', normPw)
       );
       if (member) {
         return {
@@ -1308,6 +1563,14 @@ import {
         <p style="margin:6px 0;">الاشتراك: <strong>${m.totalFee} د.ل</strong> | المدفوع: <strong>${m.paidAmount} د.ل</strong> | المتبقي: <strong>${m.remaining} د.ل</strong></p>
       `;
       setTimeout(() => renderQR('portalMemberQr', m.id, 135), 60);
+      const progBox = document.getElementById('memberPortalProgressBox');
+      if (progBox) {
+        const hist = Array.isArray(m.measurementsHistory) ? m.measurementsHistory : [];
+        progBox.innerHTML = `
+          <div class="form-section-title">📈 تطور وزني وقياسات جسمي (${hist.length} قياس مسجّل)</div>
+          <div class="progress-chart-wrap">${buildProgressChartSvg(hist, 'weight')}</div>
+        `;
+      }
 
       // Render Member Workout & Diet Plan in Portal
       const planBody = document.getElementById('memberPortalPlanBody');
@@ -1584,7 +1847,14 @@ import {
         } else {
           renderSharedImagesGallery(m.id, 'staffSharedImagesGallery', true);
         }
-        cloudAddImage(m.id, m.sharedImages[0]).catch(() => {});
+        cloudAddImage(m.id, m.sharedImages[0])
+          .then((res) => {
+            if (res && res.url && res.url !== m.sharedImages[0].dataUrl) {
+              m.sharedImages[0].dataUrl = res.url;
+              persist();
+            }
+          })
+          .catch(() => {});
         logVisitorAction(`رفع صورة (${catEl.value}) للمشترك: ${m.name}`);
         showToast('✅ تم رفع الصورة ومشاركتها مع المدرب بنجاح');
       } catch (err) {
@@ -1755,8 +2025,14 @@ import {
       }));
     }
 
-    function exportMembersExcel() {
+    async function exportMembersExcel() {
       if (!state.members.length) return showToast('لا يوجد مشتركون للتصدير');
+      const ok = await exportMembersExcelA4(state.club, state.members);
+      if (ok) {
+        logVisitorAction('تصدير سجل المشتركين المنسق (A4 + شعار النادي) إلى Excel');
+        showToast('📊 تم تصدير ملف Excel المنسق على ورق A4 مع شعار النادي بنجاح');
+        return;
+      }
       const rows = buildMemberExportRows();
       if (typeof XLSX !== 'undefined') {
         const ws = XLSX.utils.json_to_sheet(rows);
@@ -1828,8 +2104,13 @@ import {
       `).join('');
     }
 
-    function exportVisitorLogExcel() {
+    async function exportVisitorLogExcel() {
       if (!state.visitors.length) return showToast('السجل فارغ');
+      const ok = await exportVisitorLogExcelA4(state.club, state.visitors);
+      if (ok) {
+        showToast('📊 تم تصدير سجل الزوار المنسق (A4 + شعار النادي)');
+        return;
+      }
       if (typeof XLSX !== 'undefined') {
         const ws = XLSX.utils.json_to_sheet(state.visitors);
         const wb = XLSX.utils.book_new();
@@ -2557,6 +2838,19 @@ import {
         createdBy: state.activeUser.protected ? 'الأدمن الرئيسي' : state.activeUser.fullName
       };
 
+      const invId = document.getElementById('finInventorySelect')?.value || '';
+      if (invId) {
+        const invItem = state.inventory.find((x) => x.id === invId);
+        if (invItem) {
+          if (tx.type === 'مبيعات') {
+            invItem.stockQty = Math.max(0, Number(invItem.stockQty) - qty);
+          } else if (tx.type === 'مشتريات') {
+            invItem.stockQty = Number(invItem.stockQty) + qty;
+          }
+          cloudUpsertInventoryItem(invItem).catch(() => {});
+        }
+      }
+
       state.financeTx.unshift(tx);
       persist();
       const cloudRes = await cloudUpsertFinanceTx(tx);
@@ -2575,6 +2869,7 @@ import {
       } else {
         showToast('✅ تم حفظ الحركة المالية بنجاح');
       }
+      showPaymentReceiptModal(buildFinanceTxReceipt(tx));
     }
 
     async function deleteFinanceTransaction(id) {
@@ -2663,6 +2958,7 @@ import {
       renderFinanceSection();
       logVisitorAction(`صرف نسبة مدرب (${coachName}): ${amount} د.ل`);
       showToast(`💸 تم تسجيل صرف ${amount} د.ل للمدرب ${coachName}`);
+      showPaymentReceiptModal(buildFinanceTxReceipt(tx));
     }
 
     function renderFinanceSection() {
@@ -2726,6 +3022,10 @@ import {
                   : '<span class="badge badge-green">خالص</span>'
               }</td>
               <td>
+                <button type="button" class="btn btn-primary btn-sm"
+                  onclick="openCoachAccountStatement('${c.coachName.replace(/'/g, "\\'")}')">
+                  📄 كشف
+                </button>
                 <button type="button" class="btn btn-success btn-sm"
                   onclick="payoutCoachCommission('${c.coachName.replace(/'/g, "\\'")}', ${c.remaining})">
                   💸 صرف
@@ -2756,6 +3056,9 @@ import {
         return matchQ && matchType && matchMonth;
       });
 
+      renderInventorySelectAndTable();
+      renderReceiptsArchiveTable();
+
       if (!filteredTx.length) {
         finBody.innerHTML =
           '<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:20px;">لا توجد حركات مالية مسجلة مطابقة للبحث.</td></tr>';
@@ -2783,7 +3086,8 @@ import {
             <td>${tx.paymentMethod}</td>
             <td>${tx.notes || '—'}</td>
             <td>
-              <button type="button" class="btn btn-danger btn-sm" onclick="deleteFinanceTransaction('${tx.id}')">🗑️</button>
+              <button type="button" class="btn btn-primary btn-sm" title="إصدار إيصال مالي" onclick="openFinanceTxReceiptById('${tx.id}')">🧾</button>
+              <button type="button" class="btn btn-danger btn-sm" title="حذف" onclick="deleteFinanceTransaction('${tx.id}')">🗑️</button>
             </td>
           </tr>
         `;
@@ -2861,7 +3165,20 @@ import {
       return wb;
     }
 
-    function exportFinanceExcel() {
+    async function exportFinanceExcel() {
+      const commissions = computeCoachCommissionSummary();
+      const ok = await exportFinanceExcelA4(
+        state.club,
+        state.members,
+        state.financeTx,
+        commissions,
+        false
+      );
+      if (ok) {
+        logVisitorAction('تصدير التقرير المالي المنسق (A4 + شعار النادي + تصنيف البنود)');
+        showToast('📊 تم تصدير التقرير المالي المنسق حسب التصنيف على ورق A4 مع شعار النادي');
+        return;
+      }
       const wb = buildFinanceWorkbook();
       if (!wb) return showToast('مكتبة Excel غير متوفرة حالياً');
       const safeName = (state.club.name || 'club').replace(/[^\w\u0600-\u06FF-]+/g, '_');
@@ -2872,15 +3189,31 @@ import {
     }
 
     async function exportFinanceMobileOrDrive() {
-      const wb = buildFinanceWorkbook();
-      if (!wb) return showToast('مكتبة التصدير غير متوفرة حالياً');
-      const safeName = (state.club.name || 'club').replace(/[^\w\u0600-\u06FF-]+/g, '_');
-      const fileName = `التقرير_المالي_${safeName}_${new Date().toISOString().split('T')[0]}.xlsx`;
-
-      const wbOut = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
-      const blob = new Blob([wbOut], {
-        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-      });
+      const commissions = computeCoachCommissionSummary();
+      const resA4 = await exportFinanceExcelA4(
+        state.club,
+        state.members,
+        state.financeTx,
+        commissions,
+        true
+      );
+      let blob;
+      let fileName;
+      if (resA4 && resA4.buffer) {
+        fileName = resA4.fileName;
+        blob = new Blob([resA4.buffer], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        });
+      } else {
+        const wb = buildFinanceWorkbook();
+        if (!wb) return showToast('مكتبة التصدير غير متوفرة حالياً');
+        const safeName = (state.club.name || 'club').replace(/[^\w\u0600-\u06FF-]+/g, '_');
+        fileName = `التقرير_المالي_${safeName}_${new Date().toISOString().split('T')[0]}.xlsx`;
+        const wbOut = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+        blob = new Blob([wbOut], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        });
+      }
 
       // 1. Try native mobile Web Share API with file so user can tap "Save to Drive" directly!
       try {
@@ -3123,9 +3456,700 @@ import {
       el.innerHTML = `البريد المستلم للإشارات: <code dir="ltr">${ADMIN_BACKUP_EMAIL}</code> • آخر نسخة: <strong>${new Date(lastTs).toLocaleString('ar-LY')}</strong> • التذكير الأسبوعي القادم: <strong>${nextDue}</strong>`;
     }
 
+
+    // ==================== OFFICIAL FINANCIAL PAYMENT RECEIPT ENGINE ====================
+    let _activePaymentReceipt = null;
+
+    function generateReceiptNumber() {
+      const d = new Date();
+      const ymd =
+        d.getFullYear() +
+        String(d.getMonth() + 1).padStart(2, '0') +
+        String(d.getDate()).padStart(2, '0');
+      const rand = Math.floor(1000 + Math.random() * 9000);
+      return `REC-${ymd}-${rand}`;
+    }
+
+    function buildMemberPaymentReceipt(member, paidNow, itemDescription = 'اشتراك نادي رياضي') {
+      const total = Number(member.totalFee) || Number(paidNow) || 0;
+      const paid = Number(paidNow) || 0;
+      const remaining = Number(member.remaining) || 0;
+      return {
+        receiptNo: generateReceiptNumber(),
+        dateTime: new Date().toLocaleString('ar-LY'),
+        receiptKind: 'سند قبض مالي (إيصال اشتراك)',
+        partyLabel: 'استلمنا من المشترك/ة',
+        partyName: member.name,
+        partyId: member.id,
+        partyPhone: member.phone || '—',
+        itemTitle: `${itemDescription} — الفترة: ${member.shift} | المدرب/ة: ${member.coach}`,
+        totalAmount: total,
+        paidAmount: paid,
+        remainingAmount: remaining,
+        paymentMethod: member.paymentMethod || 'نقدي',
+        amountInWords: amountToArabicWords(paid),
+        issuedBy: state.activeUser
+          ? state.activeUser.protected
+            ? 'الأدمن الرئيسي'
+            : state.activeUser.fullName
+          : 'الإدارة'
+      };
+    }
+
+    function buildFinanceTxReceipt(tx) {
+      const isIncome = tx.type === 'مبيعات';
+      return {
+        receiptNo: generateReceiptNumber(),
+        dateTime: new Date().toLocaleString('ar-LY'),
+        receiptKind: isIncome ? 'سند قبض مالي (مبيعات)' : `سند صرف مالي (${tx.type})`,
+        partyLabel: isIncome ? 'البيان / العميل' : 'المستفيد / البيان',
+        partyName: tx.title,
+        partyId: tx.id,
+        partyPhone: '—',
+        itemTitle: `${tx.type} (${tx.category}) — الكمية: ${tx.quantity} × ${tx.unitPrice} د.ل${
+          tx.notes ? ' | ' + tx.notes : ''
+        }`,
+        totalAmount: Number(tx.totalAmount) || 0,
+        paidAmount: Number(tx.totalAmount) || 0,
+        remainingAmount: 0,
+        paymentMethod: tx.paymentMethod || 'نقدي',
+        amountInWords: amountToArabicWords(tx.totalAmount),
+        issuedBy:
+          tx.createdBy ||
+          (state.activeUser?.protected ? 'الأدمن الرئيسي' : state.activeUser?.fullName || 'الإدارة')
+      };
+    }
+
+    function openFinanceTxReceiptById(txId) {
+      const tx = state.financeTx.find((x) => x.id === txId);
+      if (!tx) return showToast('لم يتم العثور على الحركة المالية');
+      showPaymentReceiptModal(buildFinanceTxReceipt(tx));
+    }
+
+    async function openMemberReceiptOrPayment(memberId) {
+      const m = state.members.find((x) => x.id === memberId);
+      if (!m) return;
+
+      // If member has remaining balance, ask if user wants to record a new installment payment or just print current receipt
+      if (Number(m.remaining) > 0) {
+        const raw = prompt(
+          `المشترك: ${m.name}\nالمبلغ المتبقي حالياً: ${m.remaining} د.ل\n\n• أدخل مبلغ الدفعة الجديدة لتسجيلها وإصدار إيصال مالي لها.\n• أو اترك المبلغ (0) لإصدار إيصال بالمبلغ المدفوع سابقاً (${m.paidAmount} د.ل):`,
+          String(m.remaining)
+        );
+        if (raw === null) return;
+        const addPay = parseFloat(normalizeDigits(raw)) || 0;
+        if (addPay > 0) {
+          m.paidAmount = Number(((Number(m.paidAmount) || 0) + addPay).toFixed(2));
+          m.remaining = Number(Math.max(0, (Number(m.totalFee) || 0) - m.paidAmount).toFixed(2));
+          m.payDate = new Date().toISOString().split('T')[0];
+          persist();
+          await cloudUpsertMember(m);
+          renderAll();
+          logVisitorAction(`تسجيل دفعة مالية (${addPay} د.ل) للمشترك: ${m.name}`);
+          showToast(`✅ تم تسجيل دفعة ${addPay} د.ل وإصدار الإيصال المالي`);
+          showPaymentReceiptModal(
+            buildMemberPaymentReceipt(m, addPay, 'سداد دفعة من اشتراك النادي الرياضي')
+          );
+          return;
+        }
+      }
+
+      showPaymentReceiptModal(
+        buildMemberPaymentReceipt(m, Number(m.paidAmount) || 0, 'إيصال سداد اشتراك النادي الرياضي')
+      );
+    }
+
+    async function showPaymentReceiptModal(receipt) {
+      _activePaymentReceipt = receipt;
+      if (!state.receipts.some((r) => r.receiptNo === receipt.receiptNo)) {
+        state.receipts.unshift({ ...receipt, clubName: state.club.name });
+        persist();
+        cloudUpsertReceipt({ ...receipt, clubName: state.club.name }).catch(() => {});
+        renderReceiptsArchiveTable();
+      }
+      const logoSrc = await getClubLogoDataUrl(state.club.logoDataUrl);
+      const container = document.getElementById('paymentReceiptContent');
+      if (!container) return;
+
+      container.innerHTML = `
+        <div class="receipt-paper" id="printableReceiptBox">
+          <div class="receipt-header">
+            <div class="receipt-brand">
+              <img src="${logoSrc}" alt="شعار النادي" />
+              <div>
+                <h2 style="margin:0;color:#0f766e;font-size:1.25rem;">${state.club.name}</h2>
+                <div style="font-size:0.82rem;color:#475569;">📍 ${state.club.address} | 📞 0923482662</div>
+                <div style="margin-top:4px;"><span class="receipt-badge">${receipt.receiptKind}</span></div>
+              </div>
+            </div>
+            <div style="text-align:center;">
+              <div id="receiptQrBox"></div>
+              <small style="display:block;margin-top:4px;font-weight:800;color:#0f766e;" dir="ltr">${receipt.receiptNo}</small>
+            </div>
+          </div>
+
+          <table class="receipt-table">
+            <tr>
+              <th>رقم الإيصال</th>
+              <td><strong dir="ltr">${receipt.receiptNo}</strong></td>
+              <th>التاريخ والوقت</th>
+              <td><strong>${receipt.dateTime}</strong></td>
+            </tr>
+            <tr>
+              <th>${receipt.partyLabel}</th>
+              <td><strong>${receipt.partyName}</strong></td>
+              <th>الرقم المرجعي / الهاتف</th>
+              <td>${receipt.partyId} ${receipt.partyPhone !== '—' ? ' | ' + receipt.partyPhone : ''}</td>
+            </tr>
+            <tr>
+              <th>البند / البيان</th>
+              <td colspan="3">${receipt.itemTitle}</td>
+            </tr>
+            <tr>
+              <th>المبلغ الكلي</th>
+              <td><strong>${Number(receipt.totalAmount).toFixed(2)} د.ل</strong></td>
+              <th>طريقة الدفع</th>
+              <td><strong>${receipt.paymentMethod}</strong></td>
+            </tr>
+            <tr>
+              <th>المبلغ المدفوع</th>
+              <td style="background:#d1fae5;color:#065f46;"><strong style="font-size:1.05rem;">${Number(receipt.paidAmount).toFixed(2)} د.ل</strong></td>
+              <th>المبلغ المتبقي</th>
+              <td style="background:${Number(receipt.remainingAmount) > 0 ? '#fef3c7' : '#f8fafc'};color:${Number(receipt.remainingAmount) > 0 ? '#92400e' : '#334155'};"><strong>${Number(receipt.remainingAmount).toFixed(2)} د.ل</strong></td>
+            </tr>
+          </table>
+
+          <div class="receipt-words-box">${receipt.amountInWords}</div>
+
+          <div class="receipt-signatures">
+            <div><strong>الموظف المستلم / المُصدر:</strong> ${receipt.issuedBy}</div>
+            <div><strong>التوقيع والختم:</strong> ........................................</div>
+          </div>
+        </div>
+      `;
+
+      document.getElementById('paymentReceiptModal').classList.add('open');
+      setTimeout(() => {
+        renderQR('receiptQrBox', `${receipt.receiptNo} | ${receipt.partyName} | ${receipt.paidAmount} LYD`, 84);
+      }, 60);
+    }
+
+    function printCurrentReceipt() {
+      const box = document.getElementById('printableReceiptBox');
+      if (!box) return;
+      const area = document.getElementById('printArea');
+      area.innerHTML = `<div style="max-width:720px;margin:0 auto;">${box.outerHTML}</div>`;
+      setTimeout(() => window.print(), 200);
+    }
+
+    async function exportCurrentReceiptExcel() {
+      if (!_activePaymentReceipt) return;
+      const ok = await exportPaymentReceiptExcelA4(state.club, _activePaymentReceipt);
+      if (ok) {
+        showToast('📊 تم تصدير الإيصال المالي كملف Excel منسق مع شعار النادي');
+      }
+    }
+
+    function shareCurrentReceiptWhatsApp() {
+      if (!_activePaymentReceipt) return;
+      const r = _activePaymentReceipt;
+      const lines = [
+        `*${state.club.name}*`,
+        `*${r.receiptKind}*`,
+        `رقم الإيصال: ${r.receiptNo}`,
+        `التاريخ والوقت: ${r.dateTime}`,
+        `${r.partyLabel}: ${r.partyName}`,
+        `البند: ${r.itemTitle}`,
+        `المبلغ المدفوع: *${Number(r.paidAmount).toFixed(2)} د.ل* (${r.paymentMethod})`,
+        `المتبقي: ${Number(r.remainingAmount).toFixed(2)} د.ل`,
+        `${r.amountInWords}`
+      ];
+      const text = encodeURIComponent(lines.join('\n'));
+      const cleanPhone = normalizeDigits(r.partyPhone).replace(/\D/g, '');
+      const waPhone = cleanPhone.startsWith('09') ? '218' + cleanPhone.slice(1) : '';
+      const url = waPhone ? `https://wa.me/${waPhone}?text=${text}` : `https://wa.me/?text=${text}`;
+      window.open(url, '_blank', 'noopener');
+    }
+
+
+    // ==================== V10: SUBSCRIPTION PACKAGES, RENEW, FREEZE & WHATSAPP REMINDER ====================
+    function recalcSubscriptionEndDate() {
+      const pkg = document.getElementById('mPackageType')?.value || 'شهري (30 يوم)';
+      const startStr =
+        document.getElementById('mStartDate')?.value || new Date().toISOString().split('T')[0];
+      const days = PACKAGE_DURATIONS[pkg] || 30;
+      const endEl = document.getElementById('mEndDate');
+      if (endEl) endEl.value = addDaysToIsoDate(startStr, days);
+      const sessGrp = document.getElementById('mSessionsGroup');
+      if (sessGrp) {
+        sessGrp.style.display = pkg === 'باقة حصص محددة' ? 'flex' : 'none';
+      }
+    }
+
+    async function quickRenewMemberSubscription(memberId) {
+      const m = state.members.find((x) => x.id === memberId);
+      if (!m) return;
+
+      const pkg = m.packageType || 'شهري (30 يوم)';
+      const days = PACKAGE_DURATIONS[pkg] || 30;
+      const rawFee = prompt(
+        `تجديد اشتراك المشترك: ${m.name}\nالباقة الحالية: ${pkg} (${days} يوم)\n\nأدخل مبلغ التجديد المدفوع الآن (د.ل):`,
+        String(m.totalFee || 150)
+      );
+      if (rawFee === null) return;
+      const payNow = parseFloat(normalizeDigits(rawFee)) || 0;
+      if (payNow <= 0) return showToast('يرجى إدخال مبلغ صحيح أكبر من صفر');
+
+      const todayStr = new Date().toISOString().split('T')[0];
+      const currentStatus = computeSubscriptionStatus(m, todayStr);
+      const baseDate = currentStatus.code === 'expired' ? todayStr : currentStatus.endDate || todayStr;
+      const newEndDate = addDaysToIsoDate(baseDate, days);
+
+      m.startDate = todayStr;
+      m.endDate = newEndDate;
+      m.frozenUntil = '';
+      if (m.packageType === 'باقة حصص محددة') {
+        m.sessionsUsed = 0;
+        if (!m.sessionsTotal) m.sessionsTotal = 12;
+      }
+      m.totalFee = Number(((Number(m.totalFee) || 0) + payNow).toFixed(2));
+      m.paidAmount = Number(((Number(m.paidAmount) || 0) + payNow).toFixed(2));
+      m.remaining = Number(Math.max(0, m.totalFee - m.paidAmount).toFixed(2));
+      m.payDate = todayStr;
+
+      persist();
+      await cloudUpsertMember(m);
+      renderAll();
+      logVisitorAction(`تجديد اشتراك (${m.name}) حتى ${newEndDate} بمبلغ ${payNow} د.ل`);
+      showToast(`✅ تم تجديد الاشتراك حتى ${newEndDate}`);
+      showPaymentReceiptModal(
+        buildMemberPaymentReceipt(m, payNow, `تجديد اشتراك (${pkg}) حتى ${newEndDate}`)
+      );
+    }
+
+    async function freezeMemberSubscription(memberId) {
+      const m = state.members.find((x) => x.id === memberId);
+      if (!m) return;
+      const rawDays = prompt(
+        `تجميد اشتراك المشترك: ${m.name}\nسيتم إيقاف الاشتراك مؤقتاً وترحيل أيام التجميد تلقائياً إلى تاريخ الانتهاء.\n\nأدخل عدد أيام التجميد (مثال: 7 أو 14):`,
+        '7'
+      );
+      if (rawDays === null) return;
+      const freezeDays = parseInt(normalizeDigits(rawDays), 10) || 0;
+      if (freezeDays <= 0) return showToast('يرجى إدخال عدد أيام صحيح');
+
+      const todayStr = new Date().toISOString().split('T')[0];
+      m.frozenDays = (Number(m.frozenDays) || 0) + freezeDays;
+      m.frozenUntil = addDaysToIsoDate(todayStr, freezeDays);
+      const currentEnd = m.endDate || addDaysToIsoDate(m.startDate || todayStr, 30);
+      m.endDate = addDaysToIsoDate(currentEnd, freezeDays);
+
+      persist();
+      await cloudUpsertMember(m);
+      renderAll();
+      logVisitorAction(`تجميد اشتراك (${m.name}) لمدة ${freezeDays} يوم`);
+      showToast(`❄️ تم تجميد الاشتراك حتى ${m.frozenUntil} وترحيل تاريخ الانتهاء إلى ${m.endDate}`);
+    }
+
+    function sendWhatsAppRenewalReminder(memberId) {
+      const m = state.members.find((x) => x.id === memberId);
+      if (!m) return;
+      const st = computeSubscriptionStatus(m);
+      const msgLines = [
+        `مرحباً كابتن *${m.name}* 👋`,
+        `تذكير من إدارة *${state.club.name}*:`,
+        `حالة اشتراكك (${m.packageType || 'شهري'}): *${st.label}*`,
+        `تاريخ انتهاء الاشتراك: *${st.endDate}*`,
+        `نسعد دائماً بتواجدك معنا ونذكّرك بتجديد اشتراكك لمواصلة تمارينك بانتظام 💪`
+      ];
+      const text = encodeURIComponent(msgLines.join('\n'));
+      const cleanPhone = normalizeDigits(m.phone || '').replace(/\D/g, '');
+      const waPhone = cleanPhone.startsWith('09') ? '218' + cleanPhone.slice(1) : cleanPhone;
+      const url = waPhone ? `https://wa.me/${waPhone}?text=${text}` : `https://wa.me/?text=${text}`;
+      window.open(url, '_blank', 'noopener');
+    }
+
+    // ==================== V10: MEASUREMENTS & WEIGHT PROGRESS CHART ====================
+    let _activeProgressMemberId = null;
+
+    function openMemberProgressHistory(memberId) {
+      const m = state.members.find((x) => x.id === memberId);
+      if (!m) return;
+      _activeProgressMemberId = memberId;
+      document.getElementById('measHistoryTitle').textContent = `📈 تطور الوزن والقياسات — ${m.name}`;
+      document.getElementById('progressMetricSelect').value = 'weight';
+      renderActiveMemberProgressChart();
+      document.getElementById('measurementsHistoryModal').classList.add('open');
+    }
+
+    function buildProgressChartSvg(historyList, metricKey) {
+      const points = (historyList || [])
+        .map((h) => {
+          const raw =
+            metricKey === 'weight'
+              ? h.weight
+              : (h.measurements && h.measurements[metricKey]) || '';
+          const val = parseFloat(normalizeDigits(raw));
+          return { date: h.recordedAt || '', val: isNaN(val) ? null : val };
+        })
+        .filter((p) => p.val !== null);
+
+      if (!points.length) {
+        return '<div style="text-align:center;padding:28px;color:var(--muted);">لا توجد قراءات رقمية مسجلة لهذا المؤشر بعد.</div>';
+      }
+
+      const w = 640;
+      const h = 210;
+      const padX = 44;
+      const padY = 28;
+      const vals = points.map((p) => p.val);
+      const minV = Math.min(...vals);
+      const maxV = Math.max(...vals);
+      const span = maxV - minV || 1;
+
+      const coords = points.map((p, idx) => {
+        const x =
+          points.length === 1
+            ? w / 2
+            : padX + (idx / (points.length - 1)) * (w - padX * 2);
+        const y = h - padY - ((p.val - minV) / span) * (h - padY * 2);
+        return { ...p, x, y };
+      });
+
+      const polyPts = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
+      const circles = coords
+        .map(
+          (c) => `
+        <circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="5.5" fill="#0f766e" stroke="#ffffff" stroke-width="2" />
+        <text x="${c.x.toFixed(1)}" y="${(c.y - 10).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="#0f766e">${c.val}</text>
+        <text x="${c.x.toFixed(1)}" y="${h - 6}" text-anchor="middle" font-size="10" fill="#64748b">${c.date}</text>
+      `
+        )
+        .join('');
+
+      return `
+        <svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+          <line x1="${padX}" y1="${padY}" x2="${w - padX}" y2="${padY}" stroke="#cbd5e1" stroke-dasharray="4" />
+          <line x1="${padX}" y1="${h - padY}" x2="${w - padX}" y2="${h - padY}" stroke="#cbd5e1" />
+          ${
+            coords.length > 1
+              ? `<polyline fill="none" stroke="#14b8a6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" points="${polyPts}" />`
+              : ''
+          }
+          ${circles}
+        </svg>
+      `;
+    }
+
+    function renderActiveMemberProgressChart() {
+      const m = state.members.find((x) => x.id === _activeProgressMemberId);
+      if (!m) return;
+      const metric = document.getElementById('progressMetricSelect')?.value || 'weight';
+      const hist =
+        Array.isArray(m.measurementsHistory) && m.measurementsHistory.length
+          ? m.measurementsHistory
+          : [
+              {
+                recordedAt: m.payDate || new Date().toISOString().split('T')[0],
+                weight: m.weight,
+                height: m.height,
+                bmi: m.bmi,
+                measurements: m.measurements || {}
+              }
+            ];
+
+      document.getElementById('measHistoryChartContainer').innerHTML = buildProgressChartSvg(
+        hist,
+        metric
+      );
+
+      const tbody = document.getElementById('measHistoryTbody');
+      tbody.innerHTML = [...hist]
+        .reverse()
+        .map((h) => {
+          const ms = h.measurements || {};
+          return `
+          <tr>
+            <td><strong>${h.recordedAt}</strong></td>
+            <td><strong>${h.weight || '-'} كجم</strong></td>
+            <td>${h.bmi || '-'}</td>
+            <td>${ms.waist || '-'}</td>
+            <td>${ms.upperAbdomen || '-'}</td>
+            <td>${ms.lowerAbdomen || '-'}</td>
+            <td>${ms.chest || '-'}</td>
+            <td>${ms.armRight || '-'} / ${ms.armLeft || '-'}</td>
+            <td>${ms.thighRight || '-'} / ${ms.thighLeft || '-'}</td>
+            <td>${ms.calfRight || '-'} / ${ms.calfLeft || '-'}</td>
+          </tr>
+        `;
+        })
+        .join('');
+    }
+
+    // ==================== V10: INVENTORY / POS & RECEIPTS ARCHIVE & COACH STATEMENT ====================
+    function renderInventorySelectAndTable() {
+      const sel = document.getElementById('finInventorySelect');
+      if (sel) {
+        const prev = sel.value;
+        sel.innerHTML =
+          '<option value="">— إدخال يدوي حر —</option>' +
+          state.inventory
+            .map(
+              (item) =>
+                `<option value="${item.id}">${item.name} (متوفر: ${item.stockQty} | بيع: ${item.sellPrice} د.ل)</option>`
+            )
+            .join('');
+        if (prev && state.inventory.some((x) => x.id === prev)) sel.value = prev;
+      }
+
+      const tbody = document.getElementById('inventoryTbody');
+      if (!tbody) return;
+      if (!state.inventory.length) {
+        tbody.innerHTML =
+          '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:16px;">لا توجد أصناف مسجلة في المخزون بعد.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = state.inventory
+        .map((item) => {
+          const isLow = Number(item.stockQty) <= Number(item.minAlert || 3);
+          return `
+          <tr>
+            <td><strong>${item.name}</strong></td>
+            <td>${item.category}</td>
+            <td><strong>${item.stockQty}</strong></td>
+            <td>${Number(item.buyPrice).toFixed(1)} د.ل</td>
+            <td>${Number(item.sellPrice).toFixed(1)} د.ل</td>
+            <td>${
+              isLow
+                ? '<span class="low-stock-pill">⚠️ كمية منخفضة</span>'
+                : '<span class="badge badge-green">متوفر</span>'
+            }</td>
+            <td>
+              <button type="button" class="btn btn-danger btn-sm" onclick="deleteInventoryItem('${item.id}')">🗑️</button>
+            </td>
+          </tr>
+        `;
+        })
+        .join('');
+    }
+
+    function onFinanceItemSelectChange() {
+      const invId = document.getElementById('finInventorySelect')?.value || '';
+      if (!invId) return;
+      const item = state.inventory.find((x) => x.id === invId);
+      if (!item) return;
+      const txType = document.getElementById('finTxType')?.value || 'مبيعات';
+      document.getElementById('finTxTitle').value = item.name;
+      document.getElementById('finTxCategory').value = item.category || 'مكملات ومشروبات';
+      document.getElementById('finTxUnitPrice').value =
+        txType === 'مشتريات' ? item.buyPrice : item.sellPrice;
+      calcFinanceTxTotal();
+    }
+
+    async function saveInventoryItem(e) {
+      e.preventDefault();
+      const name = document.getElementById('invItemName').value.trim();
+      if (!name) return showToast('يرجى إدخال اسم الصنف');
+      const existing = state.inventory.find(
+        (x) => x.name.trim().toLowerCase() === name.toLowerCase()
+      );
+      const item = {
+        id: existing ? existing.id : 'INV-' + Date.now(),
+        name,
+        category: document.getElementById('invItemCategory').value,
+        stockQty: Number(normalizeDigits(document.getElementById('invItemQty').value)) || 0,
+        buyPrice: Number(normalizeDigits(document.getElementById('invItemBuyPrice').value)) || 0,
+        sellPrice: Number(normalizeDigits(document.getElementById('invItemSellPrice').value)) || 0,
+        minAlert: Number(normalizeDigits(document.getElementById('invItemMinAlert').value)) || 3
+      };
+      if (existing) {
+        Object.assign(existing, item);
+      } else {
+        state.inventory.push(item);
+      }
+      persist();
+      await cloudUpsertInventoryItem(item);
+      document.getElementById('inventoryForm').reset();
+      document.getElementById('invItemQty').value = '10';
+      document.getElementById('invItemMinAlert').value = '3';
+      renderInventorySelectAndTable();
+      showToast(`✅ تم حفظ الصنف "${name}" في المخزون`);
+    }
+
+    async function deleteInventoryItem(id) {
+      if (!confirm('هل تريد حذف هذا الصنف من المخزون؟')) return;
+      state.inventory = state.inventory.filter((x) => x.id !== id);
+      persist();
+      await cloudDeleteInventoryItem(id);
+      renderInventorySelectAndTable();
+      showToast('تم حذف الصنف من المخزون');
+    }
+
+    function renderReceiptsArchiveTable() {
+      const tbody = document.getElementById('receiptsArchiveTbody');
+      if (!tbody) return;
+      const q = (document.getElementById('receiptArchiveSearch')?.value || '').trim().toLowerCase();
+      const filtered = state.receipts.filter(
+        (r) =>
+          !q ||
+          (r.receiptNo || '').toLowerCase().includes(q) ||
+          (r.partyName || '').toLowerCase().includes(q) ||
+          (r.itemTitle || '').toLowerCase().includes(q)
+      );
+      if (!filtered.length) {
+        tbody.innerHTML =
+          '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:18px;">لا توجد إيصالات مالية محفوظة في الأرشيف بعد.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = filtered
+        .slice(0, 150)
+        .map(
+          (r) => `
+        <tr>
+          <td><code dir="ltr">${r.receiptNo}</code></td>
+          <td>${r.dateTime}</td>
+          <td><span class="badge badge-teal">${r.receiptKind}</span></td>
+          <td><strong>${r.partyName}</strong></td>
+          <td><strong>${Number(r.paidAmount).toFixed(2)} د.ل</strong></td>
+          <td>${Number(r.remainingAmount).toFixed(2)} د.ل</td>
+          <td>
+            <button type="button" class="btn btn-primary btn-sm" onclick="openArchivedReceiptByNo('${r.receiptNo}')">👁️ عرض وطباعة</button>
+          </td>
+        </tr>
+      `
+        )
+        .join('');
+    }
+
+    function openArchivedReceiptByNo(receiptNo) {
+      const rec = state.receipts.find((r) => r.receiptNo === receiptNo);
+      if (!rec) return showToast('لم يتم العثور على الإيصال');
+      showPaymentReceiptModal(rec);
+    }
+
+    function printCurrentReceiptThermal80mm() {
+      if (!_activePaymentReceipt) return;
+      const r = _activePaymentReceipt;
+      const area = document.getElementById('printArea');
+      area.innerHTML = `
+        <div class="thermal-80mm-paper">
+          <h3>${state.club.name}</h3>
+          <div style="text-align:center;font-size:10px;">${state.club.address} | 0923482662</div>
+          <hr />
+          <div style="text-align:center;font-weight:800;">${r.receiptKind}</div>
+          <div class="thermal-row"><span>رقم الإيصال:</span><strong dir="ltr">${r.receiptNo}</strong></div>
+          <div class="thermal-row"><span>التاريخ:</span><span>${r.dateTime}</span></div>
+          <hr />
+          <div><strong>${r.partyLabel}:</strong> ${r.partyName}</div>
+          <div><strong>البيان:</strong> ${r.itemTitle}</div>
+          <hr />
+          <div class="thermal-row"><span>المبلغ الكلي:</span><strong>${Number(r.totalAmount).toFixed(2)} د.ل</strong></div>
+          <div class="thermal-row"><span>المدفوع الآن:</span><strong>${Number(r.paidAmount).toFixed(2)} د.ل</strong></div>
+          <div class="thermal-row"><span>المتبقي:</span><strong>${Number(r.remainingAmount).toFixed(2)} د.ل</strong></div>
+          <div class="thermal-row"><span>طريقة الدفع:</span><span>${r.paymentMethod}</span></div>
+          <hr />
+          <div style="text-align:center;font-weight:700;font-size:10px;">${r.amountInWords}</div>
+          <div style="text-align:center;font-size:10px;margin-top:6px;">الموظف: ${r.issuedBy} — شكراً لاشتراككم</div>
+        </div>
+      `;
+      setTimeout(() => window.print(), 200);
+    }
+
+    // Detailed Coach Statement Modal & Exports
+    let _activeCoachStatementData = null;
+
+    function openCoachAccountStatement(coachName) {
+      const summary = computeCoachCommissionSummary().find((c) => c.coachName === coachName);
+      if (!summary) return showToast('لم يتم العثور على بيانات المدرب');
+      const trainees = state.members.filter(
+        (m) => (m.coach || '').trim().toLowerCase() === coachName.toLowerCase()
+      );
+      const payouts = state.financeTx.filter(
+        (tx) =>
+          tx.type === 'صرف نسبة مدرب' &&
+          (tx.title || '').trim().toLowerCase().includes(coachName.toLowerCase())
+      );
+      _activeCoachStatementData = { summary, trainees, payouts };
+
+      document.getElementById('coachStatementTitle').textContent = `📄 كشف حساب تفصيلي للمدرب/ة: ${coachName}`;
+      document.getElementById('coachStatementBody').innerHTML = `
+        <div id="printableCoachStatementBox">
+          <div class="stats-grid" style="margin-bottom:14px;">
+            <div class="stat-card"><div><div class="stat-label">اشتراكات المتدربين</div><div class="stat-value">${summary.totalPaidFees.toFixed(1)} د.ل</div></div><div class="stat-icon">💳</div></div>
+            <div class="stat-card"><div><div class="stat-label">المستحق (${summary.percent}%)</div><div class="stat-value">${summary.earned.toFixed(1)} د.ل</div></div><div class="stat-icon">🏅</div></div>
+            <div class="stat-card"><div><div class="stat-label">المصروف للمدرب</div><div class="stat-value">${summary.paidOut.toFixed(1)} د.ل</div></div><div class="stat-icon">💸</div></div>
+            <div class="stat-card"><div><div class="stat-label">المتبقي الصافي</div><div class="stat-value" style="color:#d97706;">${summary.remaining.toFixed(1)} د.ل</div></div><div class="stat-icon">⏳</div></div>
+          </div>
+          <div class="form-section-title">المتدربون التابعون للمدرب (${trainees.length})</div>
+          <div class="table-wrap" style="margin-bottom:14px;">
+            <table>
+              <thead><tr><th>اسم المشترك</th><th>الباقة</th><th>الانتهاء</th><th>المدفوع</th><th>نصيب المدرب (${summary.percent}%)</th></tr></thead>
+              <tbody>
+                ${
+                  trainees.length
+                    ? trainees
+                        .map(
+                          (t) =>
+                            `<tr><td><strong>${t.name}</strong></td><td>${t.packageType || 'شهري'}</td><td>${t.endDate || '—'}</td><td>${Number(t.paidAmount).toFixed(1)} د.ل</td><td><strong>${((Number(t.paidAmount) * summary.percent) / 100).toFixed(1)} د.ل</strong></td></tr>`
+                        )
+                        .join('')
+                    : '<tr><td colspan="5" style="text-align:center;">لا يوجد متدربون</td></tr>'
+                }
+              </tbody>
+            </table>
+          </div>
+          <div class="form-section-title">سجل الدفعات المصروفة للمدرب (${payouts.length})</div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>التاريخ</th><th>البيان</th><th>المبلغ المصروف</th><th>ملاحظات</th></tr></thead>
+              <tbody>
+                ${
+                  payouts.length
+                    ? payouts
+                        .map(
+                          (p) =>
+                            `<tr><td>${p.date}</td><td>${p.title}</td><td><strong>${Number(p.totalAmount).toFixed(1)} د.ل</strong></td><td>${p.notes || '—'}</td></tr>`
+                        )
+                        .join('')
+                    : '<tr><td colspan="4" style="text-align:center;">لا توجد دفعات مصروفة بعد</td></tr>'
+                }
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+      document.getElementById('coachStatementModal').classList.add('open');
+    }
+
+    function printCoachStatementA4() {
+      const box = document.getElementById('printableCoachStatementBox');
+      if (!box || !_activeCoachStatementData) return;
+      const area = document.getElementById('printArea');
+      area.innerHTML = `
+        <div style="font-family:Cairo,sans-serif;border:3px solid #0f766e;border-radius:16px;padding:20px;">
+          <h2 style="margin:0 0 6px;color:#0f766e;">${state.club.name} — كشف حساب المدرب: ${_activeCoachStatementData.summary.coachName}</h2>
+          <p style="margin:0 0 14px;font-size:0.85rem;color:#475569;">التاريخ: ${new Date().toLocaleString('ar-LY')} | العنوان: ${state.club.address}</p>
+          ${box.innerHTML}
+        </div>
+      `;
+      setTimeout(() => window.print(), 200);
+    }
+
+    async function exportActiveCoachStatementExcel() {
+      if (!_activeCoachStatementData) return;
+      const { summary, trainees, payouts } = _activeCoachStatementData;
+      const ok = await exportCoachStatementExcelA4(state.club, summary, trainees, payouts);
+      if (ok) {
+        showToast('📊 تم تصدير كشف حساب المدرب المنسق (A4 + شعار النادي)');
+      }
+    }
+
     // ==================== INIT ====================
     loadSavedTheme();
-    document.getElementById('mPayDate').value = new Date().toISOString().split('T')[0];
+    const _initToday = new Date().toISOString().split('T')[0];
+    document.getElementById('mPayDate').value = _initToday;
+    if (document.getElementById('mStartDate')) document.getElementById('mStartDate').value = _initToday;
+    recalcSubscriptionEndDate();
     const fa = document.getElementById('footerAddress');
       if (fa) fa.textContent = state.club.address;
       const aa = document.getElementById('aboutModalAddress');
@@ -3145,8 +4169,11 @@ Object.assign(window, {
   applyRoleVisibility,
   applyTheme,
   buildClubBackupPayload,
+  buildFinanceTxReceipt,
   buildFinanceWorkbook,
   buildMemberExportRows,
+  buildMemberPaymentReceipt,
+  buildProgressChartSvg,
   calcBMI,
   calcFinanceTxTotal,
   calcRemaining,
@@ -3162,6 +4189,7 @@ Object.assign(window, {
   copyNewlyGeneratedKey,
   deactivateLicense,
   deleteFinanceTransaction,
+  deleteInventoryItem,
   deleteMember,
   deleteSharedImage,
   deleteSpecificClubFromRegistry,
@@ -3171,7 +4199,9 @@ Object.assign(window, {
   editMember,
   enforceSecurityGates,
   enterGuestPreview,
+  exportActiveCoachStatementExcel,
   exportCurrentClubBackupOnly,
+  exportCurrentReceiptExcel,
   exportFinanceExcel,
   exportFinanceMobileOrDrive,
   exportFullBackupJson,
@@ -3181,7 +4211,9 @@ Object.assign(window, {
   exportVisitorLogExcel,
   fetchPublicIp,
   findAccountByCredentials,
+  freezeMemberSubscription,
   generateNewCloudLicense,
+  generateReceiptNumber,
   getClubRegistry,
   getDeviceSummary,
   getEffectiveMapLink,
@@ -3207,30 +4239,44 @@ Object.assign(window, {
   masterToggleLicense,
   masterUnbindLicense,
   nextTip,
+  onFinanceItemSelectChange,
   openAboutModal,
   openActivationFromPublic,
+  openArchivedReceiptByNo,
   openClubSettingsModal,
+  openCoachAccountStatement,
+  openFinanceTxReceiptById,
   openFoodCatalogModal,
   openHiddenMasterPanel,
   openImageLightbox,
   openLoginModal,
   openMemberPlansTab,
   openMemberProfile,
+  openMemberProgressHistory,
+  openMemberReceiptOrPayment,
   openThemeModal,
   openVisitorLogPrompt,
   payoutCoachCommission,
   performModalLogin,
   persist,
+  playScanBeep,
+  printCoachStatementA4,
+  printCurrentReceipt,
+  printCurrentReceiptThermal80mm,
   printInstallPoster,
   printMemberCard,
   printSelectedMemberPlan,
   pushAllLocalToCloud,
+  quickRenewMemberSubscription,
+  recalcSubscriptionEndDate,
+  renderActiveMemberProgressChart,
   renderAll,
   renderAttendanceTable,
   renderClubUI,
   renderCoachesDatalist,
   renderFinanceSection,
   renderFoodCatalog,
+  renderInventorySelectAndTable,
   renderMasterAccountsTable,
   renderMasterClubsBackupTable,
   renderMasterPanelOverview,
@@ -3240,11 +4286,13 @@ Object.assign(window, {
   renderPlanMemberSelect,
   renderPublicHome,
   renderQR,
+  renderReceiptsArchiveTable,
   renderSharedImagesGallery,
   renderStats,
   renderTip,
   renderUsersTable,
   renderVisitorTable,
+  resetClubLogoToDefault,
   resetRegistrationForm,
   saveAppUrl,
   saveClubBrand,
@@ -3252,12 +4300,16 @@ Object.assign(window, {
   saveCoachImageReply,
   saveCurrentClubToMultiRegistry,
   saveFinanceTransaction,
+  saveInventoryItem,
   saveMasterSupabaseConfig,
   saveMember,
   saveMemberPlan,
+  sendWhatsAppRenewalReminder,
   setCssVars,
   shadeHex,
+  shareCurrentReceiptWhatsApp,
   showMobileInstallSheetIfNeeded,
+  showPaymentReceiptModal,
   showToast,
   simulateWeeklyReminderAlert,
   startCameraScanner,

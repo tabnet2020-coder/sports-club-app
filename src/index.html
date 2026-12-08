@@ -94,6 +94,7 @@
           <button class="btn" style="background:rgba(255,255,255,0.16);color:#fff;border:1px solid rgba(255,255,255,0.35);" onclick="openActivationFromPublic()">🔑 تفعيل الجهاز (للإدارة)</button>
           <button class="btn" style="background:rgba(255,255,255,0.16);color:#fff;border:1px solid rgba(255,255,255,0.35);" onclick="openThemeModal()">🎨 تغيير الألوان</button>
           <button class="btn" style="background:rgba(255,255,255,0.16);color:#fff;border:1px solid rgba(255,255,255,0.35);" onclick="openFoodCatalogModal(false)">🥗 كتالوج الأكل الصحي</button>
+          <button class="btn" style="background:rgba(255,255,255,0.16);color:#fff;border:1px solid rgba(255,255,255,0.35);" onclick="openAboutModal()">📞 حول / تواصل</button>
         </div>
       </div>
 
@@ -138,6 +139,7 @@
           <button class="pill-btn" id="manualSyncBtn" onclick="manualCloudSync()">🔄 مزامنة</button>
           <button class="pill-btn" id="installPwaBtn" style="display:none;" onclick="handleSmartInstall()">📲 تثبيت التطبيق</button>
           <button class="pill-btn" onclick="openThemeModal()">🎨 الألوان</button>
+          <button class="pill-btn" onclick="openAboutModal()">📞 حول / تواصل</button>
           <button class="pill-btn" onclick="openLoginModal()">🔑 تبديل الحساب</button>
           <button class="pill-btn pill-btn-danger" onclick="logoutCurrentUser()">🚪 خروج</button>
         </div>
@@ -162,6 +164,9 @@
         <button class="sport-btn" data-tab="barcode" onclick="switchTab('barcode', this)">
           <span class="ico">📷</span><span>الدخول بالباركود</span>
         </button>
+        <button class="sport-btn" data-tab="finance" id="financeNavBtn" onclick="switchTab('finance', this)">
+          <span class="ico">💰</span><span>الإدارة المالية</span>
+        </button>
         <button class="sport-btn" data-tab="users" id="usersNavBtn" onclick="switchTab('users', this)">
           <span class="ico">🛡️</span><span>المستخدمون</span>
         </button>
@@ -172,6 +177,17 @@
 
       <!-- 1. DASHBOARD -->
       <section id="tab-dashboard" class="section active">
+        <!-- Weekly Admin Backup Alert Banner -->
+        <div class="weekly-backup-banner" id="weeklyBackupAlertBanner">
+          <div>
+            <h4>⏰ تنبيه النسخ الاحتياطي الأسبوعي للإدارة</h4>
+            <p id="weeklyBackupAlertText">حان موعد أخذ النسخة الاحتياطية الأسبوعية لبيانات النادي وإرسال إشارة للبريد الإلكتروني.</p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-success btn-sm" onclick="triggerWeeklyBackupEmailAndExport()">📧 إرسال إشارة بريد + تنزيل النسخة</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="exportCurrentClubBackupOnly()">⬇️ تنزيل النسخة فقط</button>
+          </div>
+        </div>
         <div class="tip-banner">
           <div class="tip-text">
             <h3 id="tipPeriodTitle">☀️ تلميح الصباح الرياضي</h3>
@@ -327,8 +343,12 @@
               <div class="form-group"><label>الفخذ الأيسر (سم)</label><input type="number" step="0.1" id="mThighLeft" placeholder="0" /></div>
               <div class="form-group"><label>المؤخرة / الأرداف (سم)</label><input type="number" step="0.1" id="mGlutes" placeholder="0" /></div>
               <div class="form-group"><label>الخصر (سم)</label><input type="number" step="0.1" id="mWaist" placeholder="0" /></div>
+              <div class="form-group"><label>البطن العلوية (سم)</label><input type="number" step="0.1" id="mUpperAbdomen" placeholder="0" /></div>
+              <div class="form-group"><label>البطن السفلية (سم)</label><input type="number" step="0.1" id="mLowerAbdomen" placeholder="0" /></div>
               <div class="form-group"><label>الصدر (سم)</label><input type="number" step="0.1" id="mChest" placeholder="0" /></div>
               <div class="form-group"><label>الأكتاف (سم)</label><input type="number" step="0.1" id="mShoulders" placeholder="0" /></div>
+              <div class="form-group"><label>السمانة اليمنى (سم)</label><input type="number" step="0.1" id="mCalfRight" placeholder="0" /></div>
+              <div class="form-group"><label>السمانة اليسرى (سم)</label><input type="number" step="0.1" id="mCalfLeft" placeholder="0" /></div>
             </div>
 
             <div class="form-section-title">4️⃣ موعد التمارين واسم المدربة</div>
@@ -580,6 +600,188 @@
         </div>
       </section>
 
+      <!-- 4B. MANAGER FINANCE, PURCHASES, EXPENSES, SALES & COACH COMMISSIONS -->
+      <section id="tab-finance" class="section">
+        <div class="stats-grid">
+          <div class="stat-card">
+            <div>
+              <div class="stat-label">إجمالي الإيرادات (اشتراكات + مبيعات)</div>
+              <div class="stat-value" id="finTotalRevenue" style="color:#059669;">0 د.ل</div>
+            </div>
+            <div class="stat-icon">📈</div>
+          </div>
+          <div class="stat-card">
+            <div>
+              <div class="stat-label">إجمالي المشتريات والمصروفات</div>
+              <div class="stat-value" id="finTotalOutflow" style="color:#dc2626;">0 د.ل</div>
+            </div>
+            <div class="stat-icon">📉</div>
+          </div>
+          <div class="stat-card">
+            <div>
+              <div class="stat-label">مستحقات ونسب المدربين</div>
+              <div class="stat-value" id="finTotalCommissions" style="color:#d97706;">0 د.ل</div>
+            </div>
+            <div class="stat-icon">🏅</div>
+          </div>
+          <div class="stat-card">
+            <div>
+              <div class="stat-label">صافي الربح الفعلي للنادي</div>
+              <div class="stat-value" id="finNetProfit">0 د.ل</div>
+            </div>
+            <div class="stat-icon">💰</div>
+          </div>
+        </div>
+
+        <!-- Smart Export Bar (Desktop Excel vs Mobile Google Drive / Phone Storage) -->
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">📤 تصدير التقرير المالي ونسب المدربين</h2>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-success btn-sm" id="finDesktopExcelBtn" onclick="exportFinanceExcel()">📊 تصدير Excel للكمبيوتر (.xlsx)</button>
+              <button type="button" class="btn btn-primary btn-sm" id="finMobileDriveBtn" onclick="exportFinanceMobileOrDrive()">📱 حفظ على الهاتف / Google Drive</button>
+              <a href="https://drive.google.com/drive/my-drive" target="_blank" rel="noopener" class="btn btn-secondary btn-sm" style="text-decoration:none;">☁️ فتح Google Drive</a>
+            </div>
+          </div>
+          <p style="margin:0;font-size:0.86rem;color:var(--muted);">
+            على الكمبيوتر يتم تنزيل ملف Excel شامل متعدد الأوراق، وعلى الهاتف يتم حفظ الملف ومشاركته مباشرة إلى <strong>Google Drive</strong> أو ذاكرة الهاتف.
+          </p>
+        </div>
+
+        <!-- Record Sale / Purchase / Expense Form -->
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">🧾 تسجيل حركة مالية (مبيعات / مشتريات / مصروفات)</h2>
+          </div>
+
+          <form id="financeTxForm" onsubmit="saveFinanceTransaction(event)">
+            <div class="grid-4">
+              <div class="form-group">
+                <label>نوع الحركة *</label>
+                <select id="finTxType" required>
+                  <option value="مبيعات">مبيعات (مكملات / مياه / ملابس...)</option>
+                  <option value="مشتريات">مشتريات (أجهزة / بضائع / مستلزمات)</option>
+                  <option value="مصروفات">مصروفات (إيجار / كهرباء / صيانة / رواتب)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>البيان / اسم الصنف أو المصروف *</label>
+                <input type="text" id="finTxTitle" required placeholder="مثال: بروتين واي / فاتورة كهرباء / صيانة..." />
+              </div>
+              <div class="form-group">
+                <label>التصنيف</label>
+                <select id="finTxCategory">
+                  <option value="مكملات ومشروبات">مكملات ومشروبات</option>
+                  <option value="أجهزة ومعدات رياضية">أجهزة ومعدات رياضية</option>
+                  <option value="إيجار وفواتير">إيجار وفواتير</option>
+                  <option value="صيانة ونظافة">صيانة ونظافة</option>
+                  <option value="مستلزمات إدارية">مستلزمات إدارية</option>
+                  <option value="أخرى">أخرى</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>طريقة الدفع</label>
+                <select id="finTxPayment">
+                  <option value="نقدي">نقدي (كاش)</option>
+                  <option value="بطاقة مصرفية">بطاقة مصرفية</option>
+                  <option value="تحويل بنكي">تحويل بنكي</option>
+                  <option value="سداد / تداول">سداد / تداول</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>الكمية *</label>
+                <input type="number" step="0.5" min="0.5" id="finTxQty" value="1" required oninput="calcFinanceTxTotal()" />
+              </div>
+              <div class="form-group">
+                <label>سعر الوحدة (د.ل) *</label>
+                <input type="number" step="0.5" min="0" id="finTxUnitPrice" required placeholder="0" oninput="calcFinanceTxTotal()" />
+              </div>
+              <div class="form-group">
+                <label>الإجمالي (د.ل - تلقائي)</label>
+                <input type="number" step="0.5" id="finTxTotal" readonly style="background:var(--soft-bg);font-weight:800;color:var(--primary);" />
+              </div>
+              <div class="form-group">
+                <label>التاريخ *</label>
+                <input type="date" id="finTxDate" required />
+              </div>
+            </div>
+            <div class="grid-2" style="margin-top:12px;align-items:end;">
+              <div class="form-group">
+                <label>ملاحظات إضافية</label>
+                <input type="text" id="finTxNotes" placeholder="اسم المورد أو المشتري أو رقم الفاتورة..." />
+              </div>
+              <div>
+                <button type="submit" class="btn btn-primary" style="width:100%;">💾 حفظ الحركة المالية في قاعدة البيانات</button>
+              </div>
+            </div>
+          </form>
+        </div>
+
+        <!-- Coach Commissions Calculator & Payouts -->
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">🏅 حساب نسب ومستحقات المدربين تلقائياً</h2>
+          </div>
+          <p style="margin:0 0 12px;font-size:0.86rem;color:var(--muted);">
+            يتم حساب مستحقات كل مدرب تلقائياً بناءً على إجمالي الاشتراكات المدفوعة لمتدربيه مضروبة في النسبة المئوية المحددة له:
+          </p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>اسم المدرب / المدربة</th>
+                  <th>عدد المتدربين</th>
+                  <th>إجمالي الاشتراكات المدفوعة</th>
+                  <th>نسبة المدرب (%)</th>
+                  <th>المستحق الكلي</th>
+                  <th>المصروف له</th>
+                  <th>المتبقي</th>
+                  <th>إجراء</th>
+                </tr>
+              </thead>
+              <tbody id="coachCommissionsTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Financial Transactions Ledger -->
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">📋 سجل المبيعات والمشتريات والمصروفات</h2>
+          </div>
+          <div class="grid-3" style="margin-bottom:14px;">
+            <input type="text" id="finSearchInput" placeholder="🔍 ابحث بالبيان أو التصنيف أو الملاحظات..." oninput="renderFinanceSection()" />
+            <select id="finTypeFilter" onchange="renderFinanceSection()">
+              <option value="">كل الحركات المالية</option>
+              <option value="مبيعات">المبيعات فقط</option>
+              <option value="مشتريات">المشتريات فقط</option>
+              <option value="مصروفات">المصروفات فقط</option>
+              <option value="صرف نسبة مدرب">صرف نسب المدربين</option>
+            </select>
+            <input type="month" id="finMonthFilter" onchange="renderFinanceSection()" />
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>التاريخ</th>
+                  <th>النوع</th>
+                  <th>البيان</th>
+                  <th>التصنيف</th>
+                  <th>الكمية × السعر</th>
+                  <th>الإجمالي</th>
+                  <th>طريقة الدفع</th>
+                  <th>ملاحظات</th>
+                  <th>حذف</th>
+                </tr>
+              </thead>
+              <tbody id="financeTbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
       <!-- 5. USERS & LICENSE -->
       <section id="tab-users" class="section">
         <div class="card" id="licenseInfoCard">
@@ -761,7 +963,7 @@
         <span class="secret-tap-target" onclick="handleSecretTap()">👨‍💻 <strong>المطور ومسؤول النظام:</strong> عمر الطابوني</span>
         <span>📍 <strong>العنوان:</strong> <span id="footerAddress">سبها، ليبيا</span></span>
         <span>📞 <strong>الهاتف:</strong> 0923482662</span>
-        <span id="cloudStatusBadge" style="opacity:0.9;">💾 وضع محلي</span>
+        
       </div>
       <div class="footer-links">
         <a href="tel:0923482662">📞 اتصال</a>
@@ -770,6 +972,37 @@
       </div>
     </div>
   </footer>
+
+  <!-- MODAL: About & Contact (Replaces hidden bottom bar) -->
+  <div class="modal-backdrop" id="aboutModal">
+    <div class="modal">
+      <div class="card-header">
+        <h3 class="card-title">📞 حول التطبيق والتواصل مع الإدارة</h3>
+        <button class="btn btn-secondary btn-sm" onclick="closeModal('aboutModal')">✖</button>
+      </div>
+      <div class="about-card-box">
+        <div class="about-avatar secret-tap-target" onclick="handleSecretTap()">🏋️</div>
+        <h3 style="margin:0 0 4px;color:var(--primary-dark);" id="aboutClubTitle">نادي اللياقة الذكي</h3>
+        <p style="margin:0 0 10px;font-size:0.88rem;color:var(--muted);">نظام متكامل لإدارة الأندية الرياضية والمشتركين والتغذية والمالية</p>
+        <div style="display:inline-flex;align-items:center;gap:6px;padding:6px 14px;border-radius:999px;background:var(--surface);border:1px solid var(--border);font-size:0.84rem;font-weight:700;">
+          <span id="cloudStatusBadge">💾 وضع محلي</span>
+        </div>
+      </div>
+
+      <div style="font-size:0.92rem;line-height:2;padding:0 6px;">
+        <div>👨‍💻 <strong>المطور ومسؤول النظام:</strong> <span class="secret-tap-target" onclick="handleSecretTap()" style="font-weight:800;color:var(--primary);">عمر الطابوني</span></div>
+        <div>📍 <strong>العنوان:</strong> <span id="aboutModalAddress">سبها، ليبيا</span></div>
+        <div>📞 <strong>رقم الهاتف:</strong> <span dir="ltr" style="font-weight:800;">0923482662</span></div>
+        <div>✉️ <strong>البريد الإلكتروني:</strong> <span dir="ltr">tabnet2020@gmail.com</span></div>
+      </div>
+
+      <div class="about-contact-grid">
+        <a href="tel:0923482662" class="btn btn-primary">📞 اتصال مباشر</a>
+        <a href="https://wa.me/218923482662" target="_blank" rel="noopener" class="btn btn-success">💬 تواصل واتساب</a>
+        <a href="mailto:tabnet2020@gmail.com" class="btn btn-secondary">✉️ إرسال بريد</a>
+      </div>
+    </div>
+  </div>
 
   <!-- MODAL: Club Name Settings -->
   <div class="modal-backdrop" id="clubSettingsModal">
@@ -1165,16 +1398,49 @@
           </div>
         </div>
 
-        <!-- Pane 5: Full JSON Backup & Restore -->
+        <!-- Pane 5: Per-Club Backup & Weekly Email Signal -->
         <div id="mpane-backup" class="master-pane">
           <div class="master-box">
-            <strong style="display:block;margin-bottom:8px;">💾 نسخة احتياطية كاملة للنظام</strong>
-            <p style="font-size:0.84rem;color:#94a3b8;margin:0 0 12px;">
-              تصدير أو استعادة جميع إعدادات النادي والمستخدمين والمشتركين وجداول التمرين والصور وسجل الحضور بصيغة JSON.
-            </p>
+            <strong style="display:block;margin-bottom:6px;color:#5eead4;">📧 التذكير الأسبوعي وإرسال إشارة على البريد الإلكتروني</strong>
+            <p id="masterWeeklyBackupStatus" style="font-size:0.84rem;color:#cbd5e1;margin:0 0 12px;"></p>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn btn-success btn-sm" onclick="triggerWeeklyBackupEmailAndExport()">📧 إرسال إشارة للبريد + تنزيل نسخة النادي الحالي</button>
+              <button class="btn btn-secondary btn-sm" onclick="simulateWeeklyReminderAlert()">🔔 معاينة التنبيه الأسبوعي في الواجهة</button>
+            </div>
+          </div>
+
+          <div class="master-box">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+              <div>
+                <strong style="color:#5eead4;">🏢 النسخ الاحتياطي المستقل لكل نادٍ على حدة</strong>
+                <div style="font-size:0.8rem;color:#94a3b8;">احفظ وصدّر نسخة احتياطية مستقلة لكل نادٍ رياضي تديره على حدة.</div>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn btn-primary btn-sm" onclick="saveCurrentClubToMultiRegistry(true)">💾 حفظ النادي الحالي في القائمة</button>
+                <button class="btn btn-success btn-sm" onclick="exportCurrentClubBackupOnly()">⬇️ تصدير النادي الحالي (.json)</button>
+              </div>
+            </div>
+            <div class="table-wrap" style="max-height:240px;overflow-y:auto;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>اسم النادي</th>
+                    <th>المشتركون</th>
+                    <th>المالية</th>
+                    <th>آخر تحديث</th>
+                    <th>إجراءات لكل نادٍ</th>
+                  </tr>
+                </thead>
+                <tbody id="masterClubsBackupTbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="master-box">
+            <strong style="display:block;margin-bottom:8px;">⬆️ استعادة نسخة احتياطية لنادٍ من ملف (.json)</strong>
             <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
-              <button class="btn btn-success" onclick="exportFullBackupJson()">⬇️ تنزيل نسخة احتياطية كاملة (.json)</button>
-              <label class="btn btn-primary" style="margin:0;cursor:pointer;">
+              <button class="btn btn-secondary btn-sm" onclick="exportFullBackupJson()">⬇️ تنزيل نسخة شاملة لكل النظام</button>
+              <label class="btn btn-primary btn-sm" style="margin:0;cursor:pointer;">
                 ⬆️ استعادة من ملف (.json)
                 <input type="file" id="restoreBackupInput" accept="application/json" style="display:none;" onchange="importFullBackupJson(event)" />
               </label>

@@ -1,7 +1,9 @@
 -- ============================================================
--- قاعدة بيانات نظام إدارة النادي الرياضي (نادي اللياقة الذكي)
+-- قاعدة بيانات نظام إدارة النادي الرياضي (نادي اللياقة الذكي) - v8
 -- منصة: Supabase (PostgreSQL)
--- انسخ هذا الكود بالكامل وشغّله في SQL Editor داخل لوحة تحكم Supabase
+-- تشمل: إعدادات النادي، المستخدمين، المشتركين، التمارين والتغذية،
+--       صور التحاليل، الحضور، التفعيل بالبصمة، سجل الزوار،
+--       بالإضافة إلى الإدارة المالية ونسب المدربين.
 -- ============================================================
 
 -- 1. جدول إعدادات النادي
@@ -89,7 +91,7 @@ CREATE TABLE IF NOT EXISTS attendance (
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- 7. جدول مفاتيح التفعيل السحابية (مرتبطة ببصمة الجهاز لمنع التكرار)
+-- 7. جدول مفاتيح التفعيل السحابية (مرتبطة بالبصمة الإلكترونية للجهاز)
 CREATE TABLE IF NOT EXISTS licenses (
   serial_hash TEXT PRIMARY KEY,
   masked_key TEXT,
@@ -110,7 +112,31 @@ CREATE TABLE IF NOT EXISTS visitor_logs (
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- تعطيل RLS مؤقتاً لتسهيل الاتصال المباشر من تطبيق Vite عبر مفتاح anon
+-- 9. جدول الإدارة المالية للمدير (المبيعات، المشتريات، المصروفات، وصرف نسب المدربين)
+CREATE TABLE IF NOT EXISTS club_finance_transactions (
+  id TEXT PRIMARY KEY,
+  club_name TEXT DEFAULT 'نادي اللياقة الذكي',
+  tx_type TEXT NOT NULL,
+  title TEXT NOT NULL,
+  category TEXT DEFAULT 'أخرى',
+  quantity NUMERIC(10,2) DEFAULT 1,
+  unit_price NUMERIC(10,2) DEFAULT 0,
+  total_amount NUMERIC(10,2) NOT NULL DEFAULT 0,
+  payment_method TEXT DEFAULT 'نقدي',
+  tx_date TEXT NOT NULL,
+  notes TEXT DEFAULT '',
+  created_by TEXT DEFAULT '',
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- 10. جدول نسب المدربين المئوية
+CREATE TABLE IF NOT EXISTS coach_commission_rates (
+  coach_name TEXT PRIMARY KEY,
+  commission_percent NUMERIC(5,2) NOT NULL DEFAULT 30,
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- تعطيل RLS ومنح صلاحيات القراءة والكتابة لدور الواجهة (anon / authenticated)
 ALTER TABLE club_settings DISABLE ROW LEVEL SECURITY;
 ALTER TABLE users DISABLE ROW LEVEL SECURITY;
 ALTER TABLE members DISABLE ROW LEVEL SECURITY;
@@ -119,6 +145,14 @@ ALTER TABLE shared_images DISABLE ROW LEVEL SECURITY;
 ALTER TABLE attendance DISABLE ROW LEVEL SECURITY;
 ALTER TABLE licenses DISABLE ROW LEVEL SECURITY;
 ALTER TABLE visitor_logs DISABLE ROW LEVEL SECURITY;
+ALTER TABLE club_finance_transactions DISABLE ROW LEVEL SECURITY;
+ALTER TABLE coach_commission_rates DISABLE ROW LEVEL SECURITY;
+
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO anon, authenticated;
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO anon, authenticated;
 
 -- إدخال الإعدادات الافتراضية
 INSERT INTO club_settings (id, name, tagline, address)

@@ -88,15 +88,18 @@ export async function cloudLoadAll() {
   const sb = getSupabaseClient();
   if (!sb) return { ok: false, data: null, error: 'not_configured' };
   try {
-    const [clubRes, usersRes, membersRes, plansRes, imgsRes, attRes, visRes] = await Promise.all([
-      sb.from('club_settings').select('*').eq('id', 1).maybeSingle(),
-      sb.from('users').select('*').order('created_at', { ascending: true }),
-      sb.from('members').select('*').order('created_at', { ascending: false }),
-      sb.from('member_plans').select('*'),
-      sb.from('shared_images').select('*').order('created_at', { ascending: false }),
-      sb.from('attendance').select('*').order('created_at', { ascending: false }).limit(250),
-      sb.from('visitor_logs').select('*').order('created_at', { ascending: false }).limit(300)
-    ]);
+    const [clubRes, usersRes, membersRes, plansRes, imgsRes, attRes, visRes, finRes, commRes] =
+      await Promise.all([
+        sb.from('club_settings').select('*').eq('id', 1).maybeSingle(),
+        sb.from('users').select('*').order('created_at', { ascending: true }),
+        sb.from('members').select('*').order('created_at', { ascending: false }),
+        sb.from('member_plans').select('*'),
+        sb.from('shared_images').select('*').order('created_at', { ascending: false }),
+        sb.from('attendance').select('*').order('created_at', { ascending: false }).limit(250),
+        sb.from('visitor_logs').select('*').order('created_at', { ascending: false }).limit(300),
+        sb.from('club_finance_transactions').select('*').order('created_at', { ascending: false }),
+        sb.from('coach_commission_rates').select('*')
+      ]);
 
     const firstError =
       clubRes.error ||
@@ -198,7 +201,31 @@ export async function cloudLoadAll() {
       device: v.device
     }));
 
-    return { ok: true, data: { club, users, members, attendance, visitors }, error: null };
+    const financeTx = (finRes?.data || []).map((tx) => ({
+      id: tx.id,
+      clubName: tx.club_name || '',
+      type: tx.tx_type,
+      title: tx.title,
+      category: tx.category || 'أخرى',
+      quantity: Number(tx.quantity) || 1,
+      unitPrice: Number(tx.unit_price) || 0,
+      totalAmount: Number(tx.total_amount) || 0,
+      paymentMethod: tx.payment_method || 'نقدي',
+      date: tx.tx_date,
+      notes: tx.notes || '',
+      createdBy: tx.created_by || ''
+    }));
+
+    const coachRates = {};
+    (commRes?.data || []).forEach((r) => {
+      coachRates[r.coach_name] = Number(r.commission_percent) || 30;
+    });
+
+    return {
+      ok: true,
+      data: { club, users, members, attendance, visitors, financeTx, coachRates },
+      error: null
+    };
   } catch (err) {
     return { ok: false, data: null, error: err.message || 'network_error' };
   }
@@ -511,8 +538,54 @@ export async function cloudPushAllLocalData(stateObj) {
         await cloudAddImage(m.id, img);
       }
     }
+    for (const tx of stateObj.financeTx || []) {
+      await cloudUpsertFinanceTx(tx);
+    }
+    for (const [cName, pct] of Object.entries(stateObj.coachRates || {})) {
+      await cloudSaveCoachRate(cName, pct);
+    }
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err.message };
   }
+}
+
+
+// ==================== MANAGER FINANCE & COACH COMMISSIONS CLOUD SYNC ====================
+export async function cloudUpsertFinanceTx(tx) {
+  const sb = getSupabaseClient();
+  if (!sb) return { ok: false, offline: true };
+  const { error } = await sb.from('club_finance_transactions').upsert({
+    id: tx.id,
+    club_name: tx.clubName || '',
+    tx_type: tx.type,
+    title: tx.title,
+    category: tx.category || 'أخرى',
+    quantity: Number(tx.quantity) || 1,
+    unit_price: Number(tx.unitPrice) || 0,
+    total_amount: Number(tx.totalAmount) || 0,
+    payment_method: tx.paymentMethod || 'نقدي',
+    tx_date: tx.date,
+    notes: tx.notes || '',
+    created_by: tx.createdBy || ''
+  });
+  return { ok: !error, error: error?.message };
+}
+
+export async function cloudDeleteFinanceTx(id) {
+  const sb = getSupabaseClient();
+  if (!sb) return { ok: false, offline: true };
+  const { error } = await sb.from('club_finance_transactions').delete().eq('id', id);
+  return { ok: !error, error: error?.message };
+}
+
+export async function cloudSaveCoachRate(coachName, percent) {
+  const sb = getSupabaseClient();
+  if (!sb) return { ok: false, offline: true };
+  const { error } = await sb.from('coach_commission_rates').upsert({
+    coach_name: coachName,
+    commission_percent: Number(percent) || 0,
+    updated_at: new Date().toISOString()
+  });
+  return { ok: !error, error: error?.message };
 }

@@ -38,6 +38,10 @@ import {
   getCloudConfigSummary,
   isCloudEnabled,
   saveRuntimeSupabaseConfig
+,
+  cloudDeleteFinanceTx,
+  cloudSaveCoachRate,
+  cloudUpsertFinanceTx
 } from './utils/supabaseClient.js';
 
 // ==================== SECURITY & ACTIVATION CONFIG ====================
@@ -48,7 +52,11 @@ import {
       ATTENDANCE: 'sfc_attendance_v1',
       VISITORS: 'sfc_visitors_v1',
       LICENSE: 'sfc_license_ip_v1',
-      SESSION_USER: 'sfc_session_user_v2'
+      SESSION_USER: 'sfc_session_user_v2',
+      FINANCE: 'sfc_finance_tx_v1',
+      COACH_RATES: 'sfc_coach_rates_v1',
+      CLUB_REGISTRY: 'sfc_club_registry_v1',
+      LAST_BACKUP: 'sfc_last_backup_at_v1'
     };
 
     const VISITOR_PASS = 'tabzed6699';
@@ -139,6 +147,8 @@ import {
       users: loadUsersWithMigration(),
       attendance: JSON.parse(localStorage.getItem(KEYS.ATTENDANCE) || '[]'),
       visitors: JSON.parse(localStorage.getItem(KEYS.VISITORS) || '[]'),
+      financeTx: JSON.parse(localStorage.getItem(KEYS.FINANCE) || '[]'),
+      coachRates: JSON.parse(localStorage.getItem(KEYS.COACH_RATES) || '{}'),
       license: JSON.parse(localStorage.getItem(KEYS.LICENSE) || 'null'),
       activeUser: JSON.parse(sessionStorage.getItem(KEYS.SESSION_USER) || 'null'),
       currentIp: null,
@@ -155,6 +165,8 @@ import {
       localStorage.setItem(KEYS.USERS, JSON.stringify(state.users));
       localStorage.setItem(KEYS.ATTENDANCE, JSON.stringify(state.attendance));
       localStorage.setItem(KEYS.VISITORS, JSON.stringify(state.visitors));
+      localStorage.setItem(KEYS.FINANCE, JSON.stringify(state.financeTx));
+      localStorage.setItem(KEYS.COACH_RATES, JSON.stringify(state.coachRates));
       if (state.license) localStorage.setItem(KEYS.LICENSE, JSON.stringify(state.license));
       else localStorage.removeItem(KEYS.LICENSE);
       if (state.activeUser) sessionStorage.setItem(KEYS.SESSION_USER, JSON.stringify(state.activeUser));
@@ -317,6 +329,8 @@ import {
         if (cloudData.members) state.members = cloudData.members;
         if (cloudData.attendance) state.attendance = cloudData.attendance;
         if (cloudData.visitors) state.visitors = cloudData.visitors;
+        if (cloudData.financeTx) state.financeTx = cloudData.financeTx;
+        if (cloudData.coachRates) state.coachRates = { ...state.coachRates, ...cloudData.coachRates };
         persist();
         if (badge) badge.textContent = '☁️ متصل بسحابة Supabase';
         if (showNotification) showToast('☁️ تمت المزامنة مع السحابة بنجاح');
@@ -335,6 +349,8 @@ import {
           renderMasterPanelOverview();
           renderMasterAccountsTable();
           renderMasterVisitorTable();
+      renderMasterClubsBackupTable();
+      updateMasterWeeklyBackupStatus();
         }
       }
     }
@@ -425,7 +441,12 @@ import {
       document.getElementById('pubClubName').textContent = state.club.name;
       document.getElementById('pubClubTagline').textContent = state.club.tagline;
       document.getElementById('pubAddressText').textContent = state.club.address;
-      document.getElementById('footerAddress').textContent = state.club.address;
+      const fa = document.getElementById('footerAddress');
+      if (fa) fa.textContent = state.club.address;
+      const aa = document.getElementById('aboutModalAddress');
+      if (aa) aa.textContent = state.club.address;
+      const ac = document.getElementById('aboutClubTitle');
+      if (ac) ac.textContent = state.club.name;
       document.getElementById('pubMapFrame').src = getEmbedMapSrc();
       renderTip();
     }
@@ -577,7 +598,11 @@ import {
 
     // ==================== NAVIGATION ====================
     function switchTab(tabName, btnEl) {
-      const hasFullAccess = state.activeUser && (state.activeUser.protected || state.activeUser.role === 'أدمن' || state.activeUser.role === 'مدرب' || state.activeUser.role === 'مدربة');
+      const isDirectorAdmin = state.activeUser && (state.activeUser.protected || state.activeUser.role === 'الأدمن الرئيسي' || state.activeUser.role === 'أدمن');
+      const hasFullAccess = isDirectorAdmin || (state.activeUser && (state.activeUser.role === 'مدرب' || state.activeUser.role === 'مدربة'));
+      if (tabName === 'finance' && !isDirectorAdmin) {
+        return showToast('قسم الإدارة المالية مخصص للمدير والأدمن فقط');
+      }
       if (tabName === 'users' && !hasFullAccess) {
         return showToast('قسم المستخدمين مخصص للأدمن والمدربين فقط');
       }
@@ -638,7 +663,12 @@ import {
       document.getElementById('headerClubName').textContent = state.club.name;
       document.getElementById('headerClubTagline').textContent = state.club.tagline;
       document.getElementById('dashAddressText').textContent = state.club.address;
-      document.getElementById('footerAddress').textContent = state.club.address;
+      const fa = document.getElementById('footerAddress');
+      if (fa) fa.textContent = state.club.address;
+      const aa = document.getElementById('aboutModalAddress');
+      if (aa) aa.textContent = state.club.address;
+      const ac = document.getElementById('aboutClubTitle');
+      if (ac) ac.textContent = state.club.name;
       document.getElementById('clubAddressInput').value = state.club.address;
       document.getElementById('clubMapUrlInput').value = state.club.mapUrl || '';
       const appUrl = state.club.appUrl || window.location.href;
@@ -747,6 +777,8 @@ import {
       document.getElementById('editMemberId').value = '';
       document.getElementById('regFormTitle').textContent = '📝 استمارة تسجيل مشترك جديد';
     document.getElementById('mPayDate').value = new Date().toISOString().split('T')[0];
+    const finDateEl = document.getElementById('finTxDate');
+    if (finDateEl) finDateEl.value = new Date().toISOString().split('T')[0];
       document.getElementById('mBmiDisplay').value = '';
       toggleDiseaseFields();
       toggleInjuryFields();
@@ -781,8 +813,12 @@ import {
           thighLeft: document.getElementById('mThighLeft').value || '-',
           glutes: document.getElementById('mGlutes').value || '-',
           waist: document.getElementById('mWaist').value || '-',
+          upperAbdomen: document.getElementById('mUpperAbdomen').value || '-',
+          lowerAbdomen: document.getElementById('mLowerAbdomen').value || '-',
           chest: document.getElementById('mChest').value || '-',
-          shoulders: document.getElementById('mShoulders').value || '-'
+          shoulders: document.getElementById('mShoulders').value || '-',
+          calfRight: document.getElementById('mCalfRight').value || '-',
+          calfLeft: document.getElementById('mCalfLeft').value || '-'
         },
         shift: document.getElementById('mShift').value,
         coach: document.getElementById('mCoach').value.trim(),
@@ -852,8 +888,12 @@ import {
       document.getElementById('mThighLeft').value = ms.thighLeft !== '-' ? ms.thighLeft : '';
       document.getElementById('mGlutes').value = ms.glutes !== '-' ? ms.glutes : '';
       document.getElementById('mWaist').value = ms.waist !== '-' ? ms.waist : '';
+      document.getElementById('mUpperAbdomen').value = ms.upperAbdomen && ms.upperAbdomen !== '-' ? ms.upperAbdomen : '';
+      document.getElementById('mLowerAbdomen').value = ms.lowerAbdomen && ms.lowerAbdomen !== '-' ? ms.lowerAbdomen : '';
       document.getElementById('mChest').value = ms.chest !== '-' ? ms.chest : '';
       document.getElementById('mShoulders').value = ms.shoulders !== '-' ? ms.shoulders : '';
+      document.getElementById('mCalfRight').value = ms.calfRight && ms.calfRight !== '-' ? ms.calfRight : '';
+      document.getElementById('mCalfLeft').value = ms.calfLeft && ms.calfLeft !== '-' ? ms.calfLeft : '';
       document.getElementById('mShift').value = m.shift;
       document.getElementById('mCoach').value = m.coach;
       document.getElementById('mTotalFee').value = m.totalFee;
@@ -941,14 +981,18 @@ import {
         </div>
         <div class="form-section-title">قياسات الجسم (سم)</div>
         <div class="grid-4" style="font-size:0.88rem;">
-          <div>الذراع اليمنى: <strong>${ms.armRight}</strong></div>
-          <div>الذراع اليسرى: <strong>${ms.armLeft}</strong></div>
-          <div>الفخذ الأيمن: <strong>${ms.thighRight}</strong></div>
-          <div>الفخذ الأيسر: <strong>${ms.thighLeft}</strong></div>
-          <div>المؤخرة: <strong>${ms.glutes}</strong></div>
-          <div>الخصر: <strong>${ms.waist}</strong></div>
-          <div>الصدر: <strong>${ms.chest}</strong></div>
-          <div>الأكتاف: <strong>${ms.shoulders}</strong></div>
+          <div>الذراع اليمنى: <strong>${ms.armRight || '-'}</strong></div>
+          <div>الذراع اليسرى: <strong>${ms.armLeft || '-'}</strong></div>
+          <div>الفخذ الأيمن: <strong>${ms.thighRight || '-'}</strong></div>
+          <div>الفخذ الأيسر: <strong>${ms.thighLeft || '-'}</strong></div>
+          <div>المؤخرة: <strong>${ms.glutes || '-'}</strong></div>
+          <div>الخصر: <strong>${ms.waist || '-'}</strong></div>
+          <div>البطن العلوية: <strong>${ms.upperAbdomen || '-'}</strong></div>
+          <div>البطن السفلية: <strong>${ms.lowerAbdomen || '-'}</strong></div>
+          <div>الصدر: <strong>${ms.chest || '-'}</strong></div>
+          <div>الأكتاف: <strong>${ms.shoulders || '-'}</strong></div>
+          <div>السمانة اليمنى: <strong>${ms.calfRight || '-'}</strong></div>
+          <div>السمانة اليسرى: <strong>${ms.calfLeft || '-'}</strong></div>
         </div>
         <div class="form-section-title">بيانات الدخول لحساب المشترك</div>
         <p style="margin:6px 0;">اسم المستخدم: <strong>${m.accountUsername || m.phone}</strong> | كلمة المرور: <strong>${m.accountPassword || '1234'}</strong></p>
@@ -1209,8 +1253,10 @@ import {
         renderMemberPortal(u.memberId);
       } else {
         if (navGrid) navGrid.style.display = 'grid';
-        // Grant full permissions to Admins and Coaches (مدرب / مدربة)
-        const hasFullPermissions = u.protected || u.role === 'أدمن' || u.role === 'مدرب' || u.role === 'مدربة';
+        const isDirectorAdmin = u.protected || u.role === 'الأدمن الرئيسي' || u.role === 'أدمن';
+        const hasFullPermissions = isDirectorAdmin || u.role === 'مدرب' || u.role === 'مدربة';
+        const financeBtn = document.getElementById('financeNavBtn');
+        if (financeBtn) financeBtn.style.display = isDirectorAdmin ? 'flex' : 'none';
         if (usersBtn) usersBtn.style.display = hasFullPermissions ? 'flex' : 'none';
         // Ensure a valid tab is active
         const portal = document.getElementById('tab-member-portal');
@@ -1245,14 +1291,18 @@ import {
         </div>
         <div class="form-section-title">قياسات الجسم (سم)</div>
         <div class="grid-4" style="font-size:0.88rem;">
-          <div>الذراع اليمنى: <strong>${ms.armRight}</strong></div>
-          <div>الذراع اليسرى: <strong>${ms.armLeft}</strong></div>
-          <div>الفخذ الأيمن: <strong>${ms.thighRight}</strong></div>
-          <div>الفخذ الأيسر: <strong>${ms.thighLeft}</strong></div>
-          <div>المؤخرة: <strong>${ms.glutes}</strong></div>
-          <div>الخصر: <strong>${ms.waist}</strong></div>
-          <div>الصدر: <strong>${ms.chest}</strong></div>
-          <div>الأكتاف: <strong>${ms.shoulders}</strong></div>
+          <div>الذراع اليمنى: <strong>${ms.armRight || '-'}</strong></div>
+          <div>الذراع اليسرى: <strong>${ms.armLeft || '-'}</strong></div>
+          <div>الفخذ الأيمن: <strong>${ms.thighRight || '-'}</strong></div>
+          <div>الفخذ الأيسر: <strong>${ms.thighLeft || '-'}</strong></div>
+          <div>المؤخرة: <strong>${ms.glutes || '-'}</strong></div>
+          <div>الخصر: <strong>${ms.waist || '-'}</strong></div>
+          <div>البطن العلوية: <strong>${ms.upperAbdomen || '-'}</strong></div>
+          <div>البطن السفلية: <strong>${ms.lowerAbdomen || '-'}</strong></div>
+          <div>الصدر: <strong>${ms.chest || '-'}</strong></div>
+          <div>الأكتاف: <strong>${ms.shoulders || '-'}</strong></div>
+          <div>السمانة اليمنى: <strong>${ms.calfRight || '-'}</strong></div>
+          <div>السمانة اليسرى: <strong>${ms.calfLeft || '-'}</strong></div>
         </div>
         <div class="form-section-title">الحالة المالية</div>
         <p style="margin:6px 0;">الاشتراك: <strong>${m.totalFee} د.ل</strong> | المدفوع: <strong>${m.paidAmount} د.ل</strong> | المتبقي: <strong>${m.remaining} د.ل</strong></p>
@@ -1688,8 +1738,12 @@ import {
         'الفخذ الأيسر': m.measurements?.thighLeft || '',
         'المؤخرة': m.measurements?.glutes || '',
         'الخصر': m.measurements?.waist || '',
+        'البطن العلوية': m.measurements?.upperAbdomen || '',
+        'البطن السفلية': m.measurements?.lowerAbdomen || '',
         'الصدر': m.measurements?.chest || '',
         'الأكتاف': m.measurements?.shoulders || '',
+        'السمانة اليمنى': m.measurements?.calfRight || '',
+        'السمانة اليسرى': m.measurements?.calfLeft || '',
         'فترة التمارين': m.shift,
         'اسم المدربة': m.coach,
         'قيمة الاشتراك': m.totalFee,
@@ -1820,7 +1874,10 @@ import {
       renderCoachesDatalist();
       renderPlanMemberSelect();
       loadSelectedMemberPlan();
+      renderFinanceSection();
       applyRoleVisibility();
+      checkWeeklyBackupReminder();
+      saveCurrentClubToMultiRegistry(false);
     }
 
     // ==================== PWA INSTALL & SERVICE WORKER ====================
@@ -2435,6 +2492,8 @@ import {
             state.users = hasMain ? parsed.users : [DEFAULT_ADMIN, ...parsed.users];
           }
           state.members = parsed.members || [];
+          state.financeTx = parsed.financeTx || [];
+          state.coachRates = parsed.coachRates || {};
           state.attendance = parsed.attendance || [];
           state.visitors = parsed.visitors || [];
           persist();
@@ -2452,10 +2511,627 @@ import {
       reader.readAsText(file);
     }
 
+
+    // ==================== ABOUT & CONTACT MODAL ====================
+    function openAboutModal() {
+      const aa = document.getElementById('aboutModalAddress');
+      const ac = document.getElementById('aboutClubTitle');
+      if (aa) aa.textContent = state.club.address || 'سبها، ليبيا';
+      if (ac) ac.textContent = state.club.name || 'نادي اللياقة الذكي';
+      document.getElementById('aboutModal').classList.add('open');
+    }
+
+    // ==================== MANAGER FINANCE, PURCHASES, EXPENSES, SALES & COACH COMMISSIONS ====================
+    function calcFinanceTxTotal() {
+      const qty = parseFloat(normalizeDigits(document.getElementById('finTxQty')?.value)) || 0;
+      const price = parseFloat(normalizeDigits(document.getElementById('finTxUnitPrice')?.value)) || 0;
+      const totalEl = document.getElementById('finTxTotal');
+      if (totalEl) totalEl.value = (qty * price).toFixed(2);
+    }
+
+    async function saveFinanceTransaction(e) {
+      e.preventDefault();
+      const isDirectorAdmin =
+        state.activeUser &&
+        (state.activeUser.protected ||
+          state.activeUser.role === 'الأدمن الرئيسي' ||
+          state.activeUser.role === 'أدمن');
+      if (!isDirectorAdmin) return showToast('هذه الصلاحية مخصصة للمدير فقط');
+
+      const qty = parseFloat(normalizeDigits(document.getElementById('finTxQty').value)) || 1;
+      const unitPrice = parseFloat(normalizeDigits(document.getElementById('finTxUnitPrice').value)) || 0;
+      const totalAmount = Number((qty * unitPrice).toFixed(2));
+
+      const tx = {
+        id: 'FIN-' + Date.now() + '-' + Math.floor(10 + Math.random() * 89),
+        clubName: state.club.name,
+        type: document.getElementById('finTxType').value,
+        title: document.getElementById('finTxTitle').value.trim(),
+        category: document.getElementById('finTxCategory').value,
+        quantity: qty,
+        unitPrice,
+        totalAmount,
+        paymentMethod: document.getElementById('finTxPayment').value,
+        date: document.getElementById('finTxDate').value || new Date().toISOString().split('T')[0],
+        notes: document.getElementById('finTxNotes').value.trim(),
+        createdBy: state.activeUser.protected ? 'الأدمن الرئيسي' : state.activeUser.fullName
+      };
+
+      state.financeTx.unshift(tx);
+      persist();
+      const cloudRes = await cloudUpsertFinanceTx(tx);
+      document.getElementById('financeTxForm').reset();
+      document.getElementById('finTxQty').value = '1';
+      document.getElementById('finTxDate').value = new Date().toISOString().split('T')[0];
+      document.getElementById('finTxTotal').value = '';
+      renderFinanceSection();
+      logVisitorAction(`تسجيل حركة مالية (${tx.type}): ${tx.title} - ${tx.totalAmount} د.ل`);
+      if (isCloudEnabled()) {
+        showToast(
+          cloudRes.ok
+            ? '☁️ تم حفظ الحركة المالية ومزامنتها مع قاعدة البيانات'
+            : '⚠️ تم الحفظ محلياً فقط (تعذر الرفع للسحابة)'
+        );
+      } else {
+        showToast('✅ تم حفظ الحركة المالية بنجاح');
+      }
+    }
+
+    async function deleteFinanceTransaction(id) {
+      if (!confirm('هل تريد حذف هذه الحركة المالية؟')) return;
+      state.financeTx = state.financeTx.filter((x) => x.id !== id);
+      persist();
+      await cloudDeleteFinanceTx(id);
+      renderFinanceSection();
+      showToast('تم حذف الحركة المالية');
+    }
+
+    function computeCoachCommissionSummary() {
+      const coachNamesSet = new Set();
+      state.users
+        .filter((u) => u.role === 'مدرب' || u.role === 'مدربة')
+        .forEach((u) => {
+          if (u.fullName) coachNamesSet.add(u.fullName.trim());
+        });
+      state.members.forEach((m) => {
+        if (m.coach && m.coach.trim()) coachNamesSet.add(m.coach.trim());
+      });
+
+      return Array.from(coachNamesSet).map((coachName) => {
+        const trainees = state.members.filter(
+          (m) => (m.coach || '').trim().toLowerCase() === coachName.toLowerCase()
+        );
+        const totalPaidFees = trainees.reduce((sum, m) => sum + (Number(m.paidAmount) || 0), 0);
+        const percent =
+          state.coachRates[coachName] !== undefined ? Number(state.coachRates[coachName]) : 30;
+        const earned = Number(((totalPaidFees * percent) / 100).toFixed(2));
+        const paidOut = state.financeTx
+          .filter(
+            (tx) =>
+              tx.type === 'صرف نسبة مدرب' &&
+              (tx.title || '').trim().toLowerCase().includes(coachName.toLowerCase())
+          )
+          .reduce((sum, tx) => sum + (Number(tx.totalAmount) || 0), 0);
+        const remaining = Number(Math.max(0, earned - paidOut).toFixed(2));
+        return {
+          coachName,
+          traineesCount: trainees.length,
+          totalPaidFees,
+          percent,
+          earned,
+          paidOut,
+          remaining
+        };
+      });
+    }
+
+    async function updateCoachCommissionRate(coachName, rawVal) {
+      const pct = Math.min(100, Math.max(0, parseFloat(normalizeDigits(rawVal)) || 0));
+      state.coachRates[coachName] = pct;
+      persist();
+      await cloudSaveCoachRate(coachName, pct);
+      renderFinanceSection();
+      showToast(`✅ تم تحديث نسبة "${coachName}" إلى ${pct}%`);
+    }
+
+    async function payoutCoachCommission(coachName, suggestedAmount) {
+      const raw = prompt(
+        `أدخل المبلغ المراد صرفه للمدرب/المدربة (${coachName}) بالدينار الليبي:`,
+        String(suggestedAmount || 0)
+      );
+      if (raw === null) return;
+      const amount = parseFloat(normalizeDigits(raw)) || 0;
+      if (amount <= 0) return showToast('يرجى إدخال مبلغ صحيح أكبر من صفر');
+
+      const tx = {
+        id: 'FIN-COMM-' + Date.now(),
+        clubName: state.club.name,
+        type: 'صرف نسبة مدرب',
+        title: `صرف نسبة المدرب: ${coachName}`,
+        category: 'نسب وعمولات المدربين',
+        quantity: 1,
+        unitPrice: amount,
+        totalAmount: amount,
+        paymentMethod: 'نقدي',
+        date: new Date().toISOString().split('T')[0],
+        notes: `صرف مستحقات تدريب لـ ${coachName}`,
+        createdBy: state.activeUser?.protected ? 'الأدمن الرئيسي' : state.activeUser?.fullName || 'المدير'
+      };
+      state.financeTx.unshift(tx);
+      persist();
+      await cloudUpsertFinanceTx(tx);
+      renderFinanceSection();
+      logVisitorAction(`صرف نسبة مدرب (${coachName}): ${amount} د.ل`);
+      showToast(`💸 تم تسجيل صرف ${amount} د.ل للمدرب ${coachName}`);
+    }
+
+    function renderFinanceSection() {
+      const subRevenue = state.members.reduce((s, m) => s + (Number(m.paidAmount) || 0), 0);
+      const salesRevenue = state.financeTx
+        .filter((tx) => tx.type === 'مبيعات')
+        .reduce((s, tx) => s + (Number(tx.totalAmount) || 0), 0);
+      const totalRevenue = subRevenue + salesRevenue;
+
+      const purchasesAndExpenses = state.financeTx
+        .filter((tx) => tx.type === 'مشتريات' || tx.type === 'مصروفات')
+        .reduce((s, tx) => s + (Number(tx.totalAmount) || 0), 0);
+
+      const paidCommissions = state.financeTx
+        .filter((tx) => tx.type === 'صرف نسبة مدرب')
+        .reduce((s, tx) => s + (Number(tx.totalAmount) || 0), 0);
+
+      const commissionsList = computeCoachCommissionSummary();
+      const totalEarnedCommissions = commissionsList.reduce((s, c) => s + c.earned, 0);
+
+      const totalOutflow = purchasesAndExpenses + paidCommissions;
+      const netProfit = totalRevenue - totalOutflow;
+
+      const elRev = document.getElementById('finTotalRevenue');
+      const elOut = document.getElementById('finTotalOutflow');
+      const elCom = document.getElementById('finTotalCommissions');
+      const elNet = document.getElementById('finNetProfit');
+
+      if (elRev) elRev.textContent = totalRevenue.toFixed(1) + ' د.ل';
+      if (elOut) elOut.textContent = totalOutflow.toFixed(1) + ' د.ل';
+      if (elCom) elCom.textContent = totalEarnedCommissions.toFixed(1) + ' د.ل';
+      if (elNet) {
+        elNet.textContent = netProfit.toFixed(1) + ' د.ل';
+        elNet.style.color = netProfit >= 0 ? '#059669' : '#dc2626';
+      }
+
+      // Render Coach Commissions Table
+      const commBody = document.getElementById('coachCommissionsTbody');
+      if (commBody) {
+        if (!commissionsList.length) {
+          commBody.innerHTML =
+            '<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:18px;">لا يوجد مدربون مسجلون بعد.</td></tr>';
+        } else {
+          commBody.innerHTML = commissionsList
+            .map(
+              (c) => `
+            <tr>
+              <td><strong>${c.coachName}</strong></td>
+              <td>${c.traineesCount}</td>
+              <td>${c.totalPaidFees.toFixed(1)} د.ل</td>
+              <td style="width:110px;">
+                <input type="number" min="0" max="100" step="1" value="${c.percent}"
+                  onchange="updateCoachCommissionRate('${c.coachName.replace(/'/g, "\\'")}', this.value)"
+                  style="padding:5px 8px;width:82px;text-align:center;font-weight:700;" />
+              </td>
+              <td><strong>${c.earned.toFixed(1)} د.ل</strong></td>
+              <td>${c.paidOut.toFixed(1)} د.ل</td>
+              <td>${
+                c.remaining > 0
+                  ? `<span class="badge badge-amber">${c.remaining.toFixed(1)} د.ل</span>`
+                  : '<span class="badge badge-green">خالص</span>'
+              }</td>
+              <td>
+                <button type="button" class="btn btn-success btn-sm"
+                  onclick="payoutCoachCommission('${c.coachName.replace(/'/g, "\\'")}', ${c.remaining})">
+                  💸 صرف
+                </button>
+              </td>
+            </tr>
+          `
+            )
+            .join('');
+        }
+      }
+
+      // Render Financial Transactions Table
+      const finBody = document.getElementById('financeTbody');
+      if (!finBody) return;
+      const q = (document.getElementById('finSearchInput')?.value || '').trim().toLowerCase();
+      const typeFilter = document.getElementById('finTypeFilter')?.value || '';
+      const monthFilter = document.getElementById('finMonthFilter')?.value || '';
+
+      const filteredTx = state.financeTx.filter((tx) => {
+        const matchQ =
+          !q ||
+          (tx.title || '').toLowerCase().includes(q) ||
+          (tx.category || '').toLowerCase().includes(q) ||
+          (tx.notes || '').toLowerCase().includes(q);
+        const matchType = !typeFilter || tx.type === typeFilter;
+        const matchMonth = !monthFilter || (tx.date || '').startsWith(monthFilter);
+        return matchQ && matchType && matchMonth;
+      });
+
+      if (!filteredTx.length) {
+        finBody.innerHTML =
+          '<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:20px;">لا توجد حركات مالية مسجلة مطابقة للبحث.</td></tr>';
+        return;
+      }
+
+      finBody.innerHTML = filteredTx
+        .map((tx) => {
+          const badgeCls =
+            tx.type === 'مبيعات'
+              ? 'finance-type-sale'
+              : tx.type === 'مشتريات'
+              ? 'finance-type-purchase'
+              : tx.type === 'صرف نسبة مدرب'
+              ? 'finance-type-commission'
+              : 'finance-type-expense';
+          return `
+          <tr>
+            <td>${tx.date}</td>
+            <td><span class="badge ${badgeCls}">${tx.type}</span></td>
+            <td><strong>${tx.title}</strong></td>
+            <td>${tx.category}</td>
+            <td>${tx.quantity} × ${tx.unitPrice} د.ل</td>
+            <td><strong>${Number(tx.totalAmount).toFixed(1)} د.ل</strong></td>
+            <td>${tx.paymentMethod}</td>
+            <td>${tx.notes || '—'}</td>
+            <td>
+              <button type="button" class="btn btn-danger btn-sm" onclick="deleteFinanceTransaction('${tx.id}')">🗑️</button>
+            </td>
+          </tr>
+        `;
+        })
+        .join('');
+    }
+
+    function buildFinanceWorkbook() {
+      if (typeof XLSX === 'undefined') return null;
+      const wb = XLSX.utils.book_new();
+
+      const subRevenue = state.members.reduce((s, m) => s + (Number(m.paidAmount) || 0), 0);
+      const salesRevenue = state.financeTx
+        .filter((tx) => tx.type === 'مبيعات')
+        .reduce((s, tx) => s + (Number(tx.totalAmount) || 0), 0);
+      const purchases = state.financeTx
+        .filter((tx) => tx.type === 'مشتريات')
+        .reduce((s, tx) => s + (Number(tx.totalAmount) || 0), 0);
+      const expenses = state.financeTx
+        .filter((tx) => tx.type === 'مصروفات')
+        .reduce((s, tx) => s + (Number(tx.totalAmount) || 0), 0);
+      const paidComm = state.financeTx
+        .filter((tx) => tx.type === 'صرف نسبة مدرب')
+        .reduce((s, tx) => s + (Number(tx.totalAmount) || 0), 0);
+
+      const summaryRows = [
+        { 'البند المالي': 'اسم النادي', 'القيمة': state.club.name },
+        { 'البند المالي': 'تاريخ التقرير', 'القيمة': new Date().toLocaleString('ar-LY') },
+        { 'البند المالي': 'إيرادات الاشتراكات المحصّلة (د.ل)', 'القيمة': subRevenue },
+        { 'البند المالي': 'إيرادات المبيعات (د.ل)', 'القيمة': salesRevenue },
+        { 'البند المالي': 'إجمالي الإيرادات (د.ل)', 'القيمة': subRevenue + salesRevenue },
+        { 'البند المالي': 'إجمالي المشتريات (د.ل)', 'القيمة': purchases },
+        { 'البند المالي': 'إجمالي المصروفات (د.ل)', 'القيمة': expenses },
+        { 'البند المالي': 'إجمالي نسب المدربين المصروفة (د.ل)', 'القيمة': paidComm },
+        {
+          'البند المالي': 'صافي الربح الفعلي للنادي (د.ل)',
+          'القيمة': subRevenue + salesRevenue - (purchases + expenses + paidComm)
+        }
+      ];
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), 'الملخص_المالي');
+
+      const txRows = state.financeTx.map((tx) => ({
+        'التاريخ': tx.date,
+        'نوع الحركة': tx.type,
+        'البيان': tx.title,
+        'التصنيف': tx.category,
+        'الكمية': tx.quantity,
+        'سعر الوحدة': tx.unitPrice,
+        'الإجمالي (د.ل)': tx.totalAmount,
+        'طريقة الدفع': tx.paymentMethod,
+        'ملاحظات': tx.notes || '',
+        'بواسطة': tx.createdBy || ''
+      }));
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.json_to_sheet(txRows.length ? txRows : [{ 'ملاحظة': 'لا توجد حركات مالية بعد' }]),
+        'المبيعات_والمشتريات'
+      );
+
+      const commRows = computeCoachCommissionSummary().map((c) => ({
+        'اسم المدرب': c.coachName,
+        'عدد المتدربين': c.traineesCount,
+        'إجمالي الاشتراكات المدفوعة (د.ل)': c.totalPaidFees,
+        'نسبة المدرب (%)': c.percent,
+        'إجمالي المستحق (د.ل)': c.earned,
+        'المصروف له (د.ل)': c.paidOut,
+        'المتبقي (د.ل)': c.remaining
+      }));
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.json_to_sheet(commRows.length ? commRows : [{ 'ملاحظة': 'لا يوجد مدربون' }]),
+        'نسب_المدربين'
+      );
+
+      return wb;
+    }
+
+    function exportFinanceExcel() {
+      const wb = buildFinanceWorkbook();
+      if (!wb) return showToast('مكتبة Excel غير متوفرة حالياً');
+      const safeName = (state.club.name || 'club').replace(/[^\w\u0600-\u06FF-]+/g, '_');
+      const fileName = `التقرير_المالي_${safeName}_${new Date().toISOString().split('T')[0]}.xlsx`;
+      XLSX.writeFile(wb, fileName);
+      logVisitorAction('تصدير التقرير المالي ونسب المدربين (Excel)');
+      showToast('📊 تم تصدير ملف Excel المالي بنجاح');
+    }
+
+    async function exportFinanceMobileOrDrive() {
+      const wb = buildFinanceWorkbook();
+      if (!wb) return showToast('مكتبة التصدير غير متوفرة حالياً');
+      const safeName = (state.club.name || 'club').replace(/[^\w\u0600-\u06FF-]+/g, '_');
+      const fileName = `التقرير_المالي_${safeName}_${new Date().toISOString().split('T')[0]}.xlsx`;
+
+      const wbOut = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+      const blob = new Blob([wbOut], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      });
+
+      // 1. Try native mobile Web Share API with file so user can tap "Save to Drive" directly!
+      try {
+        const fileObj = new File([blob], fileName, { type: blob.type });
+        if (navigator.canShare && navigator.canShare({ files: [fileObj] })) {
+          await navigator.share({
+            title: `التقرير المالي - ${state.club.name}`,
+            text: 'ملف التقرير المالي ونسب المدربين (اختر حفظ في Google Drive أو الحفظ على الهاتف)',
+            files: [fileObj]
+          });
+          logVisitorAction('مشاركة/حفظ التقرير المالي للهاتف و Google Drive');
+          showToast('✅ تم فتح قائمة المشاركة — اختر Google Drive أو الحفظ على الهاتف');
+          return;
+        }
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+      }
+
+      // 2. Fallback: Direct download to phone storage
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      logVisitorAction('تنزيل التقرير المالي على الهاتف');
+      showToast('📱 تم حفظ الملف على هاتفك — يمكنك رفعه مباشرة إلى Google Drive من الزر المجاور');
+    }
+
+    // ==================== PER-CLUB BACKUP REGISTRY & WEEKLY EMAIL SIGNAL ====================
+    const ADMIN_BACKUP_EMAIL = 'tabnet2020@gmail.com';
+    const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+
+    function getClubRegistry() {
+      try {
+        return JSON.parse(localStorage.getItem(KEYS.CLUB_REGISTRY) || '{}');
+      } catch (_) {
+        return {};
+      }
+    }
+
+    function saveCurrentClubToMultiRegistry(notify = false) {
+      const reg = getClubRegistry();
+      const clubKey = (state.club.name || 'نادي_اللياقة').trim();
+      reg[clubKey] = {
+        clubKey,
+        savedAt: new Date().toISOString(),
+        club: { ...state.club },
+        users: [...state.users],
+        members: [...state.members],
+        financeTx: [...state.financeTx],
+        coachRates: { ...state.coachRates },
+        attendance: [...state.attendance],
+        visitors: [...state.visitors]
+      };
+      try {
+        localStorage.setItem(KEYS.CLUB_REGISTRY, JSON.stringify(reg));
+      } catch (_) {}
+      if (notify) {
+        renderMasterClubsBackupTable();
+        showToast(`✅ تم حفظ نسخة النادي "${clubKey}" في سجل النسخ الاحتياطي`);
+      }
+    }
+
+    function buildClubBackupPayload(snapshotObj) {
+      return {
+        exportedAt: new Date().toISOString(),
+        version: 'v8-per-club',
+        clubName: snapshotObj.club?.name || state.club.name,
+        club: snapshotObj.club,
+        users: snapshotObj.users || [],
+        members: snapshotObj.members || [],
+        financeTx: snapshotObj.financeTx || [],
+        coachRates: snapshotObj.coachRates || {},
+        attendance: snapshotObj.attendance || [],
+        visitors: snapshotObj.visitors || []
+      };
+    }
+
+    function downloadJsonFile(payload, filename) {
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    }
+
+    function markWeeklyBackupCompleted() {
+      localStorage.setItem(KEYS.LAST_BACKUP, String(Date.now()));
+      const banner = document.getElementById('weeklyBackupAlertBanner');
+      if (banner) banner.classList.remove('show');
+      updateMasterWeeklyBackupStatus();
+    }
+
+    function exportCurrentClubBackupOnly() {
+      saveCurrentClubToMultiRegistry(false);
+      const payload = buildClubBackupPayload(state);
+      const safeName = (state.club.name || 'club').replace(/[^\w\u0600-\u06FF-]+/g, '_');
+      const fileName = `backup_${safeName}_${new Date().toISOString().split('T')[0]}.json`;
+      downloadJsonFile(payload, fileName);
+      markWeeklyBackupCompleted();
+      logVisitorAction(`تصدير نسخة احتياطية مستقلة للنادي: ${state.club.name}`);
+      showToast(`⬇️ تم تنزيل النسخة الاحتياطية الخاصة بنادي "${state.club.name}"`);
+    }
+
+    function exportSpecificClubFromRegistry(clubKey) {
+      const reg = getClubRegistry();
+      const entry = reg[clubKey];
+      if (!entry) return showToast('لم يتم العثور على بيانات هذا النادي');
+      const payload = buildClubBackupPayload(entry);
+      const safeName = clubKey.replace(/[^\w\u0600-\u06FF-]+/g, '_');
+      const fileName = `backup_${safeName}_${new Date().toISOString().split('T')[0]}.json`;
+      downloadJsonFile(payload, fileName);
+      markWeeklyBackupCompleted();
+      showToast(`⬇️ تم تصدير نسخة نادي "${clubKey}" بنجاح`);
+    }
+
+    function deleteSpecificClubFromRegistry(clubKey) {
+      if (!confirm(`حذف نسخة نادي "${clubKey}" من قائمة النسخ المحلية المحفوظة؟`)) return;
+      const reg = getClubRegistry();
+      delete reg[clubKey];
+      localStorage.setItem(KEYS.CLUB_REGISTRY, JSON.stringify(reg));
+      renderMasterClubsBackupTable();
+      showToast('تم حذف سجل النادي من القائمة');
+    }
+
+    function renderMasterClubsBackupTable() {
+      const tbody = document.getElementById('masterClubsBackupTbody');
+      if (!tbody) return;
+      const reg = getClubRegistry();
+      const keys = Object.keys(reg);
+      if (!keys.length) {
+        tbody.innerHTML =
+          '<tr><td colspan="5" style="text-align:center;color:#94a3b8;padding:14px;">لا توجد أندية محفوظة بعد.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = keys
+        .map((k) => {
+          const item = reg[k];
+          const mCount = (item.members || []).length;
+          const fCount = (item.financeTx || []).length;
+          const dt = item.savedAt ? new Date(item.savedAt).toLocaleString('ar-LY') : '—';
+          return `
+          <tr>
+            <td><strong>${k}</strong></td>
+            <td>${mCount}</td>
+            <td>${fCount}</td>
+            <td>${dt}</td>
+            <td>
+              <button type="button" class="btn btn-success btn-sm" onclick="exportSpecificClubFromRegistry('${k.replace(/'/g, "\\'")}')">⬇️ تصدير</button>
+              <button type="button" class="btn btn-danger btn-sm" onclick="deleteSpecificClubFromRegistry('${k.replace(/'/g, "\\'")}')">🗑️</button>
+            </td>
+          </tr>
+        `;
+        })
+        .join('');
+    }
+
+    function checkWeeklyBackupReminder() {
+      const isDirectorAdmin =
+        state.activeUser &&
+        (state.activeUser.protected ||
+          state.activeUser.role === 'الأدمن الرئيسي' ||
+          state.activeUser.role === 'أدمن');
+      const banner = document.getElementById('weeklyBackupAlertBanner');
+      if (!banner || !isDirectorAdmin) return;
+
+      const lastTs = Number(localStorage.getItem(KEYS.LAST_BACKUP) || 0);
+      const now = Date.now();
+      if (!lastTs) {
+        // Initialize timer on very first run so it alerts every 7 days cleanly
+        localStorage.setItem(KEYS.LAST_BACKUP, String(now));
+        banner.classList.remove('show');
+        return;
+      }
+
+      const elapsed = now - lastTs;
+      if (elapsed >= SEVEN_DAYS_MS) {
+        const days = Math.floor(elapsed / (24 * 60 * 60 * 1000));
+        const txt = document.getElementById('weeklyBackupAlertText');
+        if (txt) {
+          txt.textContent = `مرّ ${days} أيام منذ آخر نسخة احتياطية لبيانات "${state.club.name}". اضغط لإرسال إشارة للبريد الإلكتروني وتنزيل النسخة الاحتياطية الآن.`;
+        }
+        banner.classList.add('show');
+      } else {
+        banner.classList.remove('show');
+      }
+    }
+
+    function simulateWeeklyReminderAlert() {
+      const banner = document.getElementById('weeklyBackupAlertBanner');
+      const txt = document.getElementById('weeklyBackupAlertText');
+      if (txt) {
+        txt.textContent = `تنبيه أسبوعي تجريبي: حان موعد النسخ الاحتياطي الأسبوعي لنادي "${state.club.name}".`;
+      }
+      if (banner) banner.classList.add('show');
+      closeHiddenMasterPanel();
+      switchTab('dashboard', document.querySelector('[data-tab=dashboard]'));
+      showToast('🔔 تم تفعيل معاينة التنبيه الأسبوعي في الرئيسية');
+    }
+
+    function triggerWeeklyBackupEmailAndExport() {
+      // 1. Download current club backup JSON file
+      exportCurrentClubBackupOnly();
+
+      // 2. Compose pre-filled email signal to Omar Tabony's email
+      const totalPaid = state.members.reduce((s, m) => s + (Number(m.paidAmount) || 0), 0);
+      const subject = encodeURIComponent(
+        `إشارة نسخ احتياطي أسبوعي - ${state.club.name} (${new Date().toISOString().split('T')[0]})`
+      );
+      const bodyLines = [
+        `مرحباً،`,
+        `هذه إشارة النسخ الاحتياطي الأسبوعي لنظام إدارة النادي الرياضي:`,
+        `- اسم النادي: ${state.club.name}`,
+        `- العنوان: ${state.club.address}`,
+        `- التاريخ والوقت: ${new Date().toLocaleString('ar-LY')}`,
+        `- البصمة الإلكترونية للجهاز: ${state.deviceFingerprint || '—'}`,
+        `- إجمالي المشتركين: ${state.members.length}`,
+        `- إجمالي المستخدمين/المدربين: ${state.users.length}`,
+        `- إجمالي الحركات المالية: ${state.financeTx.length}`,
+        `- إجمالي الاشتراكات المحصّلة: ${totalPaid.toFixed(1)} د.ل`,
+        ``,
+        `ملاحظة: تم تنزيل ملف النسخة الاحتياطية (.json) على الجهاز الآن، يمكنك إرفاقه في هذه الرسالة لحفظه في بريدك الإلكتروني.`
+      ];
+      const body = encodeURIComponent(bodyLines.join('\n'));
+      window.location.href = `mailto:${ADMIN_BACKUP_EMAIL}?subject=${subject}&body=${body}`;
+    }
+
+    function updateMasterWeeklyBackupStatus() {
+      const el = document.getElementById('masterWeeklyBackupStatus');
+      if (!el) return;
+      const lastTs = Number(localStorage.getItem(KEYS.LAST_BACKUP) || 0);
+      if (!lastTs) {
+        el.innerHTML = `البريد المستلم للإشارات: <code dir="ltr">${ADMIN_BACKUP_EMAIL}</code> • لم تُسجّل نسخة احتياطية بعد.`;
+        return;
+      }
+      const nextDue = new Date(lastTs + SEVEN_DAYS_MS).toLocaleDateString('ar-LY');
+      el.innerHTML = `البريد المستلم للإشارات: <code dir="ltr">${ADMIN_BACKUP_EMAIL}</code> • آخر نسخة: <strong>${new Date(lastTs).toLocaleString('ar-LY')}</strong> • التذكير الأسبوعي القادم: <strong>${nextDue}</strong>`;
+    }
+
     // ==================== INIT ====================
     loadSavedTheme();
     document.getElementById('mPayDate').value = new Date().toISOString().split('T')[0];
-    document.getElementById('footerAddress').textContent = state.club.address;
+    const fa = document.getElementById('footerAddress');
+      if (fa) fa.textContent = state.club.address;
+      const aa = document.getElementById('aboutModalAddress');
+      if (aa) aa.textContent = state.club.address;
+      const ac = document.getElementById('aboutClubTitle');
+      if (ac) ac.textContent = state.club.name;
     enforceSecurityGates().then(() => {
       logVisitorAction('زيارة جديدة للتطبيق');
       if (window.location.hash === '#master-panel') openHiddenMasterPanel();
@@ -2468,32 +3144,45 @@ Object.assign(window, {
   applyCustomColor,
   applyRoleVisibility,
   applyTheme,
+  buildClubBackupPayload,
+  buildFinanceWorkbook,
   buildMemberExportRows,
   calcBMI,
+  calcFinanceTxTotal,
   calcRemaining,
   checkInByBarcode,
+  checkWeeklyBackupReminder,
   clearMasterSupabaseConfig,
   clearVisitorLog,
   closeHiddenMasterPanel,
   closeModal,
   closeVisitorLog,
   compressImageFile,
+  computeCoachCommissionSummary,
   copyNewlyGeneratedKey,
   deactivateLicense,
+  deleteFinanceTransaction,
   deleteMember,
   deleteSharedImage,
+  deleteSpecificClubFromRegistry,
   deleteUser,
   dismissMobileInstallSheet,
+  downloadJsonFile,
   editMember,
   enforceSecurityGates,
   enterGuestPreview,
+  exportCurrentClubBackupOnly,
+  exportFinanceExcel,
+  exportFinanceMobileOrDrive,
   exportFullBackupJson,
   exportMembersCSV,
   exportMembersExcel,
+  exportSpecificClubFromRegistry,
   exportVisitorLogExcel,
   fetchPublicIp,
   findAccountByCredentials,
   generateNewCloudLicense,
+  getClubRegistry,
   getDeviceSummary,
   getEffectiveMapLink,
   getEmbedMapSrc,
@@ -2513,10 +3202,12 @@ Object.assign(window, {
   logoutCurrentUser,
   logoutUser,
   manualCloudSync,
+  markWeeklyBackupCompleted,
   masterResetAccountPassword,
   masterToggleLicense,
   masterUnbindLicense,
   nextTip,
+  openAboutModal,
   openActivationFromPublic,
   openClubSettingsModal,
   openFoodCatalogModal,
@@ -2527,6 +3218,7 @@ Object.assign(window, {
   openMemberProfile,
   openThemeModal,
   openVisitorLogPrompt,
+  payoutCoachCommission,
   performModalLogin,
   persist,
   printInstallPoster,
@@ -2537,8 +3229,10 @@ Object.assign(window, {
   renderAttendanceTable,
   renderClubUI,
   renderCoachesDatalist,
+  renderFinanceSection,
   renderFoodCatalog,
   renderMasterAccountsTable,
+  renderMasterClubsBackupTable,
   renderMasterPanelOverview,
   renderMasterVisitorTable,
   renderMemberPortal,
@@ -2556,6 +3250,8 @@ Object.assign(window, {
   saveClubBrand,
   saveClubLocation,
   saveCoachImageReply,
+  saveCurrentClubToMultiRegistry,
+  saveFinanceTransaction,
   saveMasterSupabaseConfig,
   saveMember,
   saveMemberPlan,
@@ -2563,6 +3259,7 @@ Object.assign(window, {
   shadeHex,
   showMobileInstallSheetIfNeeded,
   showToast,
+  simulateWeeklyReminderAlert,
   startCameraScanner,
   stopCameraScanner,
   switchMasterTab,
@@ -2574,8 +3271,11 @@ Object.assign(window, {
   toggleTipPeriod,
   toggleUserStatus,
   triggerPwaInstall,
+  triggerWeeklyBackupEmailAndExport,
   unlockHiddenMasterPanel,
   unlockVisitorLog,
+  updateCoachCommissionRate,
+  updateMasterWeeklyBackupStatus,
   updateThemeSelectionUI,
   uploadMemberImage
 });

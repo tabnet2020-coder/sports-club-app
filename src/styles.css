@@ -31,7 +31,7 @@
       min-height: 100vh;
       display: flex;
       flex-direction: column;
-      padding-bottom: 120px;
+      padding-bottom: 24px;
     }
 
     /* Fullscreen Security Gates (Activation & Login) */
@@ -44,7 +44,7 @@
       align-items: center;
       justify-content: center;
       padding: 20px;
-      padding-bottom: 90px;
+      padding-bottom: 24px;
       overflow-y: auto;
     }
     .gate-overlay.active { display: flex; }
@@ -468,6 +468,7 @@
 
     /* Persistent Bottom Footer */
     .persistent-footer {
+      display: none !important;
       position: fixed;
       bottom: 0;
       left: 0;
@@ -543,7 +544,7 @@
     }
 
     @media (max-width: 640px) {
-      body { padding-bottom: 165px; }
+      body { padding-bottom: 24px; }
       .nav-grid { grid-template-columns: repeat(2, 1fr); }
     }
   
@@ -863,7 +864,7 @@
       position: fixed;
       left: 12px;
       right: 12px;
-      bottom: 78px;
+      bottom: 14px;
       z-index: 580;
       background: linear-gradient(135deg, #0f172a 0%, #115e59 100%);
       color: #ffffff;
@@ -1029,3 +1030,67 @@
       user-select: none;
       -webkit-user-select: none;
     }
+
+
+    /* ==================== ABOUT / CONTACT MODAL & WEEKLY BACKUP ALERT ==================== */
+    .about-card-box {
+      background: var(--soft-bg);
+      border: 1.5px solid var(--soft-border);
+      border-radius: 16px;
+      padding: 18px;
+      text-align: center;
+      margin-bottom: 14px;
+    }
+    .about-card-box .about-avatar {
+      width: 64px;
+      height: 64px;
+      border-radius: 18px;
+      background: linear-gradient(135deg, var(--primary), var(--accent));
+      color: #fff;
+      font-size: 1.9rem;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin: 0 auto 10px;
+      box-shadow: 0 8px 20px rgba(15, 118, 110, 0.25);
+    }
+    .about-contact-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+      margin-top: 14px;
+    }
+    .about-contact-grid a {
+      text-decoration: none;
+    }
+    .weekly-backup-banner {
+      background: linear-gradient(135deg, #7c2d12 0%, #b45309 100%);
+      color: #ffffff;
+      border-radius: 16px;
+      padding: 14px 18px;
+      margin-bottom: 18px;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      box-shadow: 0 10px 26px rgba(180, 83, 9, 0.28);
+      border: 1.5px solid #fcd34d;
+    }
+    .weekly-backup-banner.show {
+      display: flex;
+    }
+    .weekly-backup-banner h4 {
+      margin: 0 0 3px;
+      font-size: 0.98rem;
+      color: #fef08a;
+    }
+    .weekly-backup-banner p {
+      margin: 0;
+      font-size: 0.84rem;
+      opacity: 0.95;
+    }
+    .finance-type-sale { background: #d1fae5; color: #065f46; }
+    .finance-type-purchase { background: #dbeafe; color: #1e40af; }
+    .finance-type-expense { background: #fee2e2; color: #991b1b; }
+    .finance-type-commission { background: #fef3c7; color: #92400e; }

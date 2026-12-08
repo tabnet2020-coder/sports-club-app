@@ -73,48 +73,80 @@
     </div>
   </div>
 
-  <!-- ==================== PUBLIC CLUB HOME VIEW (NO INTERNAL DETAILS) ==================== -->
+  <!-- ==================== MOBILE STEP 1: SIMPLE DYNAMIC CLUB LOGO & NAME SPLASH ==================== -->
+  <div class="club-splash-overlay" id="mobileClubSplash" onclick="proceedFromSplashToAuth()">
+    <div class="splash-logo-card secret-tap-target" id="splashLogoBox" onclick="event.stopPropagation(); handleSecretTap()">🏋️</div>
+    <h1 class="splash-club-title" id="splashClubName">نادي اللياقة الذكي</h1>
+    <p class="splash-club-sub" id="splashClubTagline">صحتك ولياقتك تبدأ بخطوة ذكية كل يوم</p>
+    <div class="splash-progress-bar">
+      <div class="splash-progress-fill" id="splashProgressFill"></div>
+    </div>
+    <button type="button" class="btn" style="background:rgba(255,255,255,0.18);color:#fff;border:1px solid rgba(255,255,255,0.35);padding:9px 22px;" onclick="event.stopPropagation(); proceedFromSplashToAuth()">
+      متابعة للدخول ←
+    </button>
+  </div>
+
+  <!-- ==================== MOBILE STEP 2: CLEAN LOGIN & READ-ONLY GUEST PREVIEW GATE ==================== -->
   <div id="publicHomeView">
-    <main class="container" style="max-width:860px;">
+    <main class="container" style="max-width:560px;">
       <!-- Smart Direct Install Banner (Android & iOS) -->
       <div class="install-smart-banner" id="smartInstallBanner">
         <div>
           <h3>📲 تثبيت تطبيق النادي على هاتفك</h3>
-          <p id="smartInstallDesc">ثبّت التطبيق الآن على شاشتك الرئيسية للوصول السريع (أندرويد و آيفون).</p>
+          <p id="smartInstallDesc">ثبّت التطبيق الآن على شاشتك الرئيسية للوصول السريع.</p>
         </div>
-        <button class="btn btn-success" id="smartInstallBtn" onclick="handleSmartInstall()">⬇️ تثبيت التطبيق الآن</button>
+        <button class="btn btn-success btn-sm" id="smartInstallBtn" onclick="handleSmartInstall()">⬇️ تثبيت</button>
       </div>
 
-      <!-- Club Hero Card -->
-      <div class="public-hero">
-        <div class="hero-logo secret-tap-target" id="pubHeroLogoBox" onclick="handleSecretTap()">🏋️</div>
-        <h1 id="pubClubName">نادي اللياقة الذكي</h1>
-        <p id="pubClubTagline">صحتك ولياقتك تبدأ بخطوة ذكية كل يوم</p>
-        <div class="public-actions">
-          <button class="btn" style="background:#fff;color:#0f766e;padding:12px 24px;font-size:0.98rem;" onclick="openLoginModal()">🔐 تسجيل الدخول للاستخدام</button>
-          <button class="btn" style="background:rgba(255,255,255,0.16);color:#fff;border:1px solid rgba(255,255,255,0.35);" onclick="openActivationFromPublic()">🔑 تفعيل الجهاز (للإدارة)</button>
-          <button class="btn" style="background:rgba(255,255,255,0.16);color:#fff;border:1px solid rgba(255,255,255,0.35);" onclick="openThemeModal()">🎨 تغيير الألوان</button>
-          <button class="btn" style="background:rgba(255,255,255,0.16);color:#fff;border:1px solid rgba(255,255,255,0.35);" onclick="openFoodCatalogModal(false)">🥗 كتالوج الأكل الصحي</button>
-          <button class="btn" style="background:rgba(255,255,255,0.16);color:#fff;border:1px solid rgba(255,255,255,0.35);" onclick="openAboutModal()">📞 حول / تواصل</button>
+      <!-- Dynamic Club Brand Header -->
+      <div class="mobile-welcome-brand">
+        <div class="mw-logo secret-tap-target" id="pubHeroLogoBox" onclick="handleSecretTap()">🏋️</div>
+        <div style="flex:1;min-width:0;">
+          <h1 id="pubClubName">نادي اللياقة الذكي</h1>
+          <p id="pubClubTagline">صحتك ولياقتك تبدأ بخطوة ذكية كل يوم</p>
         </div>
+        <button type="button" class="pill-btn" style="padding:6px 10px;font-size:0.78rem;" onclick="showMobileClubSplash()">✨ الشعار</button>
       </div>
 
-      <!-- Public Daily Tip -->
-      <div class="tip-banner">
-        <div class="tip-text">
-          <h3 id="pubTipTitle">☀️ تلميح الصباح الرياضي</h3>
-          <p id="pubTipContent">ابدأ يومك بكوبين من الماء وتمارين إطالة لمدة 10 دقائق لتنشيط الدورة الدموية.</p>
-        </div>
-        <button class="btn btn-primary btn-sm" onclick="nextTip()">✨ تلميح آخر</button>
-      </div>
-
-      <!-- Public Club Location & Map Only (No internal data) -->
+      <!-- Direct Login Card -->
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">📍 عنوان النادي والموقع على الخريطة</h2>
+          <h2 class="card-title">🔐 تسجيل الدخول لحسابك</h2>
         </div>
-        <p id="pubAddressText" style="margin:0 0 10px;font-weight:700;color:#334155;">سبها، ليبيا</p>
-        <iframe id="pubMapFrame" class="map-frame" loading="lazy" referrerpolicy="no-referrer-when-downgrade"></iframe>
+        <div class="gate-error" id="mobileDirectLoginError"></div>
+        <form onsubmit="performMobileDirectLogin(event)">
+          <div class="form-group" style="margin-bottom:12px;">
+            <label>اسم المستخدم أو رقم الهاتف *</label>
+            <input type="text" id="mobileDirectUsername" required autocomplete="username" placeholder="أدخل اسم المستخدم أو رقم الهاتف" />
+          </div>
+          <div class="form-group" style="margin-bottom:16px;">
+            <label>كلمة المرور *</label>
+            <input type="password" id="mobileDirectPassword" required autocomplete="current-password" placeholder="أدخل كلمة المرور" />
+          </div>
+          <button type="submit" class="btn btn-primary" id="mobileDirectLoginBtn" style="width:100%;padding:12px;font-size:0.98rem;">
+            🔐 دخول للنظام
+          </button>
+        </form>
+      </div>
+
+      <!-- Guest Read-Only Preview Card -->
+      <div class="card" style="border:1.5px dashed var(--accent);background:var(--soft-bg);">
+        <div class="card-header" style="margin-bottom:10px;padding-bottom:8px;">
+          <h2 class="card-title">👁️ معاينة النظام كزائر (للقراءة فقط)</h2>
+        </div>
+        <p style="margin:0 0 12px;font-size:0.86rem;color:var(--text);line-height:1.6;">
+          استعرض خيارات التسجيل والباقات والقياسات ونظام التغذية وعمل النادي <strong>بدون إمكانية الكتابة أو التعديل</strong>.
+        </p>
+        <button type="button" class="btn btn-success" style="width:100%;padding:11px;" onclick="enterGuestPreview()">
+          👁️ دخول كزائر لرؤية خيارات التسجيل وعمل النادي
+        </button>
+      </div>
+
+      <!-- Quick Utility Actions -->
+      <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:6px;">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="openThemeModal()">🎨 الألوان</button>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="openAboutModal()">📞 حول / تواصل</button>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="openActivationFromPublic()">🔑 تفعيل الجهاز</button>
       </div>
     </main>
   </div>
@@ -146,6 +178,15 @@
         </div>
       </div>
     </header>
+
+    <!-- Read-Only Guest Mode Notice Bar -->
+    <div class="guest-readonly-topbar" id="guestReadOnlyBar">
+      <span>👁️ وضع الزائر (للمعاينة والقراءة فقط — لا يمكن الكتابة أو الحفظ)</span>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary btn-sm" onclick="exitGuestToLogin()">🔐 تسجيل الدخول بحسابي</button>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="exitGuestToAuthGate()">🚪 رجوع</button>
+      </div>
+    </div>
 
     <main class="container">
       <!-- Sports Navigation Buttons -->
@@ -270,7 +311,11 @@
         <div class="card">
           <div class="card-header">
             <h2 class="card-title" id="regFormTitle">📝 استمارة تسجيل مشترك جديد</h2>
-            <button class="btn btn-secondary btn-sm" onclick="resetRegistrationForm()">🔄 تفريغ الحقول</button>
+            <button class="btn btn-secondary btn-sm" id="regResetBtn" onclick="resetRegistrationForm()">🔄 تفريغ الحقول</button>
+          </div>
+          <div class="guest-section-lock-note">
+            <span>🔒 أنت تستعرض خيارات التسجيل والقياسات والباقات في وضع الزائر (للقراءة فقط ولا يُسمح بالكتابة).</span>
+            <button type="button" class="btn btn-primary btn-sm" onclick="exitGuestToLogin()">🔐 تسجيل الدخول للتسجيل الفعلي</button>
           </div>
 
           <form id="memberForm" onsubmit="saveMember(event)">
@@ -431,7 +476,7 @@
               </div>
             </div>
 
-            <div style="margin-top:20px;display:flex;gap:10px;flex-wrap:wrap;">
+            <div id="regFormActionsRow" style="margin-top:20px;display:flex;gap:10px;flex-wrap:wrap;">
               <button type="submit" class="btn btn-primary">💾 حفظ البيانات وإصدار الباركود</button>
               <button type="button" class="btn btn-secondary" onclick="resetRegistrationForm()">إلغاء</button>
             </div>

@@ -176,6 +176,7 @@ import {
       inventory: JSON.parse(localStorage.getItem(KEYS.INVENTORY) || '[]'),
       license: JSON.parse(localStorage.getItem(KEYS.LICENSE) || 'null'),
       activeUser: JSON.parse(sessionStorage.getItem(KEYS.SESSION_USER) || 'null'),
+      isGuestPreview: false,
       currentIp: null,
       tipPeriod: new Date().getHours() < 15 ? 'morning' : 'evening',
       tipIndex: 0,
@@ -290,15 +291,215 @@ import {
       document.getElementById('installGuideModal').classList.add('open');
     }
 
-    function enterGuestPreview() {
-      document.getElementById('activationGate').classList.remove('active');
-      document.getElementById('loginGate').classList.remove('active');
-      document.getElementById('appShell').classList.remove('unlocked');
+    let _splashTimer = null;
+
+    function applyUrlClubParamIfAny() {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const clubParam = (params.get('club') || '').trim();
+        if (!clubParam) return;
+        const reg = getClubRegistry();
+        if (reg[clubParam] && reg[clubParam].club) {
+          state.club = { ...state.club, ...reg[clubParam].club };
+        } else {
+          state.club.name = clubParam;
+        }
+        persist();
+      } catch (_) {}
+    }
+
+    function syncAllClubBrandElements() {
+      const logoHtml = state.club.logoDataUrl
+        ? `<img src="${state.club.logoDataUrl}" alt="شعار النادي" />`
+        : '🏋️';
+      ['headerLogoBox', 'pubHeroLogoBox', 'aboutLogoBox', 'splashLogoBox'].forEach((boxId) => {
+        const box = document.getElementById(boxId);
+        if (box) box.innerHTML = logoHtml;
+      });
+      const nameIds = ['headerClubName', 'pubClubName', 'aboutClubTitle', 'splashClubName'];
+      nameIds.forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = state.club.name || 'نادي اللياقة الذكي';
+      });
+      const tagIds = ['headerClubTagline', 'pubClubTagline', 'splashClubTagline'];
+      tagIds.forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = state.club.tagline || DEFAULT_CLUB.tagline;
+      });
+    }
+
+    function showMobileClubSplash(autoAdvanceMs = 2200) {
+      clearTimeout(_splashTimer);
+      syncAllClubBrandElements();
+      const splash = document.getElementById('mobileClubSplash');
+      const fill = document.getElementById('splashProgressFill');
+      if (fill) {
+        fill.style.animation = 'none';
+        void fill.offsetWidth;
+        fill.style.animation = '';
+      }
+      if (splash) splash.classList.add('active');
+      if (autoAdvanceMs > 0) {
+        _splashTimer = setTimeout(() => {
+          proceedFromSplashToAuth();
+        }, autoAdvanceMs);
+      }
+    }
+
+    function proceedFromSplashToAuth() {
+      clearTimeout(_splashTimer);
+      const splash = document.getElementById('mobileClubSplash');
+      if (splash) splash.classList.remove('active');
       renderPublicHome();
       document.getElementById('publicHomeView').classList.add('active');
       showMobileInstallSheetIfNeeded();
-      logVisitorAction('دخول كزائر للمعاينة');
-      showToast('👁️ أنت الآن في وضع المعاينة كزائر');
+    }
+
+    async function performMobileDirectLogin(e) {
+      e.preventDefault();
+      const btn = document.getElementById('mobileDirectLoginBtn');
+      const errBox = document.getElementById('mobileDirectLoginError');
+      if (errBox) errBox.style.display = 'none';
+
+      const un = normalizeDigits(document.getElementById('mobileDirectUsername').value).trim();
+      const pw = normalizeDigits(document.getElementById('mobileDirectPassword').value).trim();
+      if (!un || !pw) return showToast('يرجى إدخال اسم المستخدم وكلمة المرور');
+
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '⏳ جاري التحقق...';
+      }
+      try {
+        if (isCloudEnabled()) await syncFromCloud(false);
+        let found = findAccountByCredentials(un, pw);
+        if (!found && isCloudEnabled()) {
+          found = await cloudAuthenticateDirect(un, pw);
+          if (found) await syncFromCloud(false);
+        }
+        if (!found) {
+          if (errBox) {
+            errBox.style.display = 'block';
+            errBox.textContent = '❌ اسم المستخدم أو كلمة المرور غير صحيحة.';
+          }
+          logVisitorAction('محاولة دخول فاشلة من الهاتف: ' + un);
+          return;
+        }
+        if (!found.active) {
+          if (errBox) {
+            errBox.style.display = 'block';
+            errBox.textContent = '⛔ هذا الحساب معطّل حالياً. تواصل مع إدارة النادي.';
+          }
+          return;
+        }
+
+        state.isGuestPreview = false;
+        state.activeUser = found;
+        persist();
+        document.getElementById('mobileDirectUsername').value = '';
+        document.getElementById('mobileDirectPassword').value = '';
+        document.getElementById('activationGate').classList.remove('active');
+        document.getElementById('loginGate').classList.remove('active');
+        document.getElementById('publicHomeView').classList.remove('active');
+        document.getElementById('mobileClubSplash')?.classList.remove('active');
+        document.getElementById('appShell').classList.add('unlocked');
+        renderAll();
+        showMobileInstallSheetIfNeeded();
+        logVisitorAction(
+          'تسجيل دخول ناجح: ' +
+            (found.protected ? 'الأدمن الرئيسي' : `${found.fullName} (${found.role})`)
+        );
+        showToast('مرحباً بك، ' + (found.protected ? 'الأدمن الرئيسي' : found.fullName));
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '🔐 دخول للنظام';
+        }
+      }
+    }
+
+    function applyGuestReadOnlyLock(isGuest) {
+      document.body.classList.toggle('guest-readonly-mode', Boolean(isGuest));
+      const bar = document.getElementById('guestReadOnlyBar');
+      if (bar) bar.classList.toggle('show', Boolean(isGuest));
+
+      const shell = document.getElementById('appShell');
+      if (!shell) return;
+
+      const inherentReadonlyIds = new Set(['mBmiDisplay', 'mRemaining', 'finTxTotal']);
+      shell.querySelectorAll('input, select, textarea').forEach((el) => {
+        if (isGuest) {
+          el.disabled = true;
+          el.readOnly = true;
+        } else {
+          el.disabled = false;
+          if (!inherentReadonlyIds.has(el.id)) {
+            el.readOnly = false;
+          }
+        }
+      });
+
+      const hideInGuestIds = [
+        'regResetBtn',
+        'regFormActionsRow',
+        'staffUploadImgForm',
+        'manualSyncBtn'
+      ];
+      hideInGuestIds.forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.style.display = isGuest ? 'none' : '';
+      });
+
+      const editClubBtn = document.querySelector('#appShell .brand h1 button');
+      if (editClubBtn) editClubBtn.style.display = isGuest ? 'none' : 'inline-flex';
+
+      const planSubmitBtn = document.querySelector('#planForm button[type="submit"]');
+      if (planSubmitBtn) planSubmitBtn.style.display = isGuest ? 'none' : 'inline-flex';
+
+      document.querySelectorAll('#tab-location button.btn-primary').forEach((b) => {
+        b.style.display = isGuest ? 'none' : 'inline-flex';
+      });
+    }
+
+    function enterGuestPreview() {
+      clearTimeout(_splashTimer);
+      state.isGuestPreview = true;
+      state.activeUser = null;
+      document.getElementById('activationGate').classList.remove('active');
+      document.getElementById('loginGate').classList.remove('active');
+      document.getElementById('mobileClubSplash')?.classList.remove('active');
+      document.getElementById('publicHomeView').classList.remove('active');
+      document.getElementById('appShell').classList.add('unlocked');
+      renderAll();
+      switchTab('dashboard', document.querySelector('[data-tab=dashboard]'));
+      applyGuestReadOnlyLock(true);
+      showMobileInstallSheetIfNeeded();
+      logVisitorAction('دخول كزائر للمعاينة (وضع القراءة فقط)');
+      showToast('👁️ وضع الزائر: يمكنك استعراض خيارات التسجيل وعمل النادي للقراءة فقط');
+    }
+
+    function exitGuestToLogin() {
+      state.isGuestPreview = false;
+      applyGuestReadOnlyLock(false);
+      if (isMobileDevice()) {
+        document.getElementById('appShell').classList.remove('unlocked');
+        renderPublicHome();
+        document.getElementById('publicHomeView').classList.add('active');
+        setTimeout(() => document.getElementById('mobileDirectUsername')?.focus(), 80);
+      } else {
+        openLoginModal();
+      }
+    }
+
+    function exitGuestToAuthGate() {
+      state.isGuestPreview = false;
+      applyGuestReadOnlyLock(false);
+      document.getElementById('appShell').classList.remove('unlocked');
+      if (isMobileDevice()) {
+        renderPublicHome();
+        document.getElementById('publicHomeView').classList.add('active');
+      } else {
+        enforceSecurityGates();
+      }
     }
 
     let _mobileInstallDismissed = false;
@@ -361,6 +562,7 @@ import {
         if (cloudData.receipts) state.receipts = cloudData.receipts;
         if (cloudData.inventory) state.inventory = cloudData.inventory;
         persist();
+        syncAllClubBrandElements();
         subscribeToCloudRealtime(() => {
           syncFromCloud(false).then((updated) => {
             if (updated && document.getElementById('appShell')?.classList.contains('unlocked')) {
@@ -389,8 +591,8 @@ import {
           renderMasterPanelOverview();
           renderMasterAccountsTable();
           renderMasterVisitorTable();
-      renderMasterClubsBackupTable();
-      updateMasterWeeklyBackupStatus();
+          renderMasterClubsBackupTable();
+          updateMasterWeeklyBackupStatus();
         }
       }
     }
@@ -399,16 +601,26 @@ import {
       const activationGate = document.getElementById('activationGate');
       const loginGate = document.getElementById('loginGate');
       const publicHome = document.getElementById('publicHomeView');
+      const splashView = document.getElementById('mobileClubSplash');
       const appShell = document.getElementById('appShell');
       const ipPill = document.getElementById('detectedIpPill');
       const actErr = document.getElementById('activationError');
 
+      applyUrlClubParamIfAny();
       activationGate.classList.remove('active');
       loginGate.classList.remove('active');
       publicHome.classList.remove('active');
+      if (splashView) splashView.classList.remove('active');
       appShell.classList.remove('unlocked');
 
-      // 1. Sync latest cloud data (users, members, settings)
+      const onMobileOrStandalone = isMobileDevice() || isStandaloneMode();
+
+      // If on Mobile/PWA and not yet logged in, show the Simple Dynamic Club Logo + Name Splash immediately while cloud sync runs!
+      if (onMobileOrStandalone && !state.activeUser && !state.isGuestPreview) {
+        showMobileClubSplash(2300);
+      }
+
+      // 1. Sync latest cloud data (club name, logo, users, members, settings)
       await syncFromCloud(false);
 
       // 2. Generate/restore permanent Electronic Device Fingerprint (IndexedDB + localStorage — immune to IP changes!)
@@ -428,23 +640,24 @@ import {
         state.license = certResult.cert;
       }
 
-      // Mobile Phone Mode: Always show Public Club Home Interface until user logs in, with instant PWA Install Sheet!
-      if (isMobileDevice() && !state.activeUser) {
-        renderPublicHome();
-        publicHome.classList.add('active');
-        showMobileInstallSheetIfNeeded();
-        return;
-      }
-
-      if (isMobileDevice() && state.activeUser) {
-        appShell.classList.add('unlocked');
-        renderAll();
-        showMobileInstallSheetIfNeeded();
+      // Mobile / Installed PWA Mode
+      if (onMobileOrStandalone) {
+        if (state.activeUser || state.isGuestPreview) {
+          if (splashView) splashView.classList.remove('active');
+          appShell.classList.add('unlocked');
+          renderAll();
+          showMobileInstallSheetIfNeeded();
+        }
         return;
       }
 
       // Desktop Mode: Check Electronic Certificate (IP-independent!)
       if (!certResult || !certResult.isValid) {
+        if (state.isGuestPreview) {
+          appShell.classList.add('unlocked');
+          renderAll();
+          return;
+        }
         activationGate.classList.add('active');
         return;
       }
@@ -467,7 +680,7 @@ import {
         }
       }
 
-      if (!state.activeUser) {
+      if (!state.activeUser && !state.isGuestPreview) {
         state.activeUser = DEFAULT_ADMIN;
         persist();
       }
@@ -478,23 +691,13 @@ import {
 
     function renderPublicHome() {
       document.title = state.club.name;
-            const logoHtml = state.club.logoDataUrl
-        ? `<img src="${state.club.logoDataUrl}" alt="شعار النادي" />`
-        : '🏋️';
-      ['headerLogoBox', 'pubHeroLogoBox', 'aboutLogoBox'].forEach((boxId) => {
-        const box = document.getElementById(boxId);
-        if (box) box.innerHTML = logoHtml;
-      });
-      document.getElementById('pubClubName').textContent = state.club.name;
-      document.getElementById('pubClubTagline').textContent = state.club.tagline;
-      document.getElementById('pubAddressText').textContent = state.club.address;
+      syncAllClubBrandElements();
       const fa = document.getElementById('footerAddress');
       if (fa) fa.textContent = state.club.address;
       const aa = document.getElementById('aboutModalAddress');
       if (aa) aa.textContent = state.club.address;
       const ac = document.getElementById('aboutClubTitle');
       if (ac) ac.textContent = state.club.name;
-      document.getElementById('pubMapFrame').src = getEmbedMapSrc();
       renderTip();
     }
 
@@ -541,6 +744,7 @@ import {
 
       const cert = await saveElectronicCertificate(hashed, masked, fp);
       state.license = cert;
+      state.isGuestPreview = false;
       persist();
       document.getElementById('serialKeyInput').value = '';
       logVisitorAction('تفعيل النظام وإنشاء بصمة إلكترونية دائمة: ' + fp);
@@ -586,6 +790,7 @@ import {
         return;
       }
 
+      state.isGuestPreview = false;
       state.activeUser = found;
       persist();
       document.getElementById('gateUsername').value = '';
@@ -596,12 +801,18 @@ import {
     }
 
     function logoutCurrentUser() {
+      if (state.isGuestPreview) {
+        exitGuestToAuthGate();
+        showToast('تم الخروج من وضع الزائر');
+        return;
+      }
       if (!confirm('هل تريد تسجيل الخروج من الحساب الحالي؟')) return;
       logVisitorAction('تسجيل خروج المستخدم');
       state.activeUser = null;
+      state.isGuestPreview = false;
       persist();
       stopCameraScanner();
-      if (isMobileDevice()) {
+      if (isMobileDevice() || isStandaloneMode()) {
         document.getElementById('appShell').classList.remove('unlocked');
         renderPublicHome();
         document.getElementById('publicHomeView').classList.add('active');
@@ -645,6 +856,12 @@ import {
 
     // ==================== NAVIGATION ====================
     function switchTab(tabName, btnEl) {
+      if (state.isGuestPreview) {
+        const guestAllowed = new Set(['dashboard', 'register', 'plans', 'location']);
+        if (!guestAllowed.has(tabName)) {
+          return showToast('⛔ هذا القسم خاص بالإدارة — متاح بعد تسجيل الدخول');
+        }
+      }
       const isDirectorAdmin = state.activeUser && (state.activeUser.protected || state.activeUser.role === 'الأدمن الرئيسي' || state.activeUser.role === 'أدمن');
       const hasFullAccess = isDirectorAdmin || (state.activeUser && (state.activeUser.role === 'مدرب' || state.activeUser.role === 'مدربة'));
       if (tabName === 'finance' && !isDirectorAdmin) {
@@ -659,6 +876,7 @@ import {
       if (target) target.classList.add('active');
       if (btnEl) btnEl.classList.add('active');
       if (tabName !== 'barcode') stopCameraScanner();
+      if (state.isGuestPreview) applyGuestReadOnlyLock(true);
       logVisitorAction('الانتقال إلى قسم: ' + tabName);
     }
 
@@ -670,10 +888,6 @@ import {
       const bodyText = list[state.tipIndex % list.length];
       document.getElementById('tipPeriodTitle').textContent = titleText;
       document.getElementById('tipContent').textContent = bodyText;
-      const pt = document.getElementById('pubTipTitle');
-      const pc = document.getElementById('pubTipContent');
-      if (pt) pt.textContent = titleText;
-      if (pc) pc.textContent = bodyText;
     }
     function toggleTipPeriod() {
       state.tipPeriod = state.tipPeriod === 'morning' ? 'evening' : 'morning';
@@ -738,7 +952,9 @@ import {
       document.getElementById('dashMapFrame').src = getEmbedMapSrc();
 
       // Top bar badge: hide personal name for Main Admin and show only "الأدمن الرئيسي"
-      if (state.activeUser) {
+      if (state.isGuestPreview) {
+        document.getElementById('activeUserBadge').textContent = '👁️ زائر (للقراءة فقط)';
+      } else if (state.activeUser) {
         const badgeText = state.activeUser.protected
           ? '👤 الأدمن الرئيسي'
           : `👤 ${state.activeUser.fullName} (${state.activeUser.role})`;
@@ -766,6 +982,7 @@ import {
     }
 
     async function saveClubBrand() {
+      if (state.isGuestPreview) return showToast('⛔ وضع الزائر للمعاينة فقط');
       const name = document.getElementById('inputClubName').value.trim();
       const tagline = document.getElementById('inputClubTagline').value.trim();
       if (!name) return showToast('يرجى إدخال اسم النادي');
@@ -809,6 +1026,7 @@ import {
     }
 
     function saveClubLocation() {
+      if (state.isGuestPreview) return showToast('⛔ وضع الزائر للمعاينة فقط');
       state.club.address = document.getElementById('clubAddressInput').value.trim() || 'سبها، ليبيا';
       state.club.mapUrl = document.getElementById('clubMapUrlInput').value.trim();
       persist();
@@ -819,6 +1037,7 @@ import {
     }
 
     function saveAppUrl() {
+      if (state.isGuestPreview) return showToast('⛔ وضع الزائر للمعاينة فقط');
       const url = document.getElementById('appUrlInput').value.trim();
       if (!url) return showToast('يرجى إدخال رابط التطبيق');
       state.club.appUrl = url;
@@ -877,6 +1096,7 @@ import {
 
     async function saveMember(e) {
       e.preventDefault();
+      if (state.isGuestPreview) return showToast('⛔ وضع الزائر للمعاينة فقط — لا يمكن الكتابة أو الحفظ');
       const editId = document.getElementById('editMemberId').value;
       const checkedDiseases = Array.from(document.querySelectorAll('input[name="diseases"]:checked')).map(c => c.value);
       const otherDisease = document.getElementById('mOtherDisease').value.trim();
@@ -1274,6 +1494,7 @@ import {
     }
 
     function checkInByBarcode(codeOverride) {
+      if (state.isGuestPreview) return showToast('⛔ وضع الزائر للمعاينة فقط');
       const code = normalizeDigits(codeOverride || document.getElementById('manualBarcodeInput').value || '').trim();
       if (!code) return showToast('يرجى إدخال أو مسح رمز الباركود');
       const m = state.members.find((x) => x.id.toLowerCase() === code.toLowerCase());
@@ -1497,6 +1718,32 @@ import {
       const u = state.activeUser;
       const navGrid = document.querySelector('.nav-grid');
       const usersBtn = document.getElementById('usersNavBtn');
+
+      if (state.isGuestPreview) {
+        if (navGrid) navGrid.style.display = 'grid';
+        const guestTabs = new Set(['dashboard', 'register', 'plans', 'location']);
+        document.querySelectorAll('.sport-btn').forEach((btn) => {
+          const tab = btn.dataset.tab;
+          btn.style.display = guestTabs.has(tab) ? 'flex' : 'none';
+          if (tab === 'register') {
+            const lbl = btn.querySelector('span:last-child');
+            if (lbl) lbl.textContent = 'خيارات التسجيل';
+          }
+        });
+        applyGuestReadOnlyLock(true);
+        return;
+      }
+
+      // Restore normal tab visibility & register tab label when logged in
+      document.querySelectorAll('.sport-btn').forEach((btn) => {
+        btn.style.display = 'flex';
+        if (btn.dataset.tab === 'register') {
+          const lbl = btn.querySelector('span:last-child');
+          if (lbl) lbl.textContent = 'تسجيل مشترك';
+        }
+      });
+      applyGuestReadOnlyLock(false);
+
       if (!u) return;
 
       if (u.role === 'مشترك') {
@@ -1628,6 +1875,7 @@ import {
     }
 
     async function performModalLogin() {
+      state.isGuestPreview = false;
       const btn = document.getElementById('modalLoginSubmitBtn');
       const un = normalizeDigits(document.getElementById('loginUsername').value).trim();
       const pw = normalizeDigits(document.getElementById('loginPassword').value).trim();
@@ -1744,6 +1992,7 @@ import {
 
     function saveMemberPlan(e) {
       e.preventDefault();
+      if (state.isGuestPreview) return showToast('⛔ وضع الزائر للمعاينة فقط — لا يمكن التعديل');
       const memberId = document.getElementById('planMemberSelect').value;
       const m = state.members.find(x => x.id === memberId);
       if (!m) return showToast('يرجى اختيار مشترك أولاً');
@@ -1806,6 +2055,7 @@ import {
 
     async function uploadMemberImage(e, sourceMode) {
       e.preventDefault();
+      if (state.isGuestPreview) return showToast('⛔ وضع الزائر للمعاينة فقط — لا يمكن رفع ملفات');
       const memberId = sourceMode === 'member'
         ? (state.activeUser && state.activeUser.memberId)
         : document.getElementById('planMemberSelect').value;
@@ -2135,10 +2385,17 @@ import {
       const totalPaid = state.members.reduce((s, m) => s + (Number(m.paidAmount) || 0), 0);
       const totalRem = state.members.reduce((s, m) => s + (Number(m.remaining) || 0), 0);
 
-      document.getElementById('statTotalMembers').textContent = state.members.length;
-      document.getElementById('statTodayAttendance').textContent = todayCount;
-      document.getElementById('statTotalPaid').textContent = totalPaid.toFixed(0) + ' د.ل';
-      document.getElementById('statTotalRemaining').textContent = totalRem.toFixed(0) + ' د.ل';
+      if (state.isGuestPreview) {
+        document.getElementById('statTotalMembers').textContent = state.members.length;
+        document.getElementById('statTodayAttendance').textContent = todayCount;
+        document.getElementById('statTotalPaid').textContent = 'للمشتركين';
+        document.getElementById('statTotalRemaining').textContent = 'للمعاينة';
+      } else {
+        document.getElementById('statTotalMembers').textContent = state.members.length;
+        document.getElementById('statTodayAttendance').textContent = todayCount;
+        document.getElementById('statTotalPaid').textContent = totalPaid.toFixed(0) + ' د.ل';
+        document.getElementById('statTotalRemaining').textContent = totalRem.toFixed(0) + ' د.ل';
+      }
     }
 
     function closeModal(id) {
@@ -4166,8 +4423,10 @@ Object.assign(window, {
   activateLicense,
   addUser,
   applyCustomColor,
+  applyGuestReadOnlyLock,
   applyRoleVisibility,
   applyTheme,
+  applyUrlClubParamIfAny,
   buildClubBackupPayload,
   buildFinanceTxReceipt,
   buildFinanceWorkbook,
@@ -4199,6 +4458,8 @@ Object.assign(window, {
   editMember,
   enforceSecurityGates,
   enterGuestPreview,
+  exitGuestToAuthGate,
+  exitGuestToLogin,
   exportActiveCoachStatementExcel,
   exportCurrentClubBackupOnly,
   exportCurrentReceiptExcel,
@@ -4257,6 +4518,7 @@ Object.assign(window, {
   openThemeModal,
   openVisitorLogPrompt,
   payoutCoachCommission,
+  performMobileDirectLogin,
   performModalLogin,
   persist,
   playScanBeep,
@@ -4266,6 +4528,7 @@ Object.assign(window, {
   printInstallPoster,
   printMemberCard,
   printSelectedMemberPlan,
+  proceedFromSplashToAuth,
   pushAllLocalToCloud,
   quickRenewMemberSubscription,
   recalcSubscriptionEndDate,
@@ -4308,6 +4571,7 @@ Object.assign(window, {
   setCssVars,
   shadeHex,
   shareCurrentReceiptWhatsApp,
+  showMobileClubSplash,
   showMobileInstallSheetIfNeeded,
   showPaymentReceiptModal,
   showToast,
@@ -4316,6 +4580,7 @@ Object.assign(window, {
   stopCameraScanner,
   switchMasterTab,
   switchTab,
+  syncAllClubBrandElements,
   syncFromCloud,
   testCloudFromMaster,
   toggleDiseaseFields,

@@ -1247,3 +1247,173 @@
       justify-content: space-between;
       gap: 6px;
     }
+
+
+    /* ==================== V11: DYNAMIC CLUB SPLASH SCREEN & MOBILE LOGIN/GUEST GATE ==================== */
+    .club-splash-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 650;
+      background: linear-gradient(155deg, #0f172a 0%, var(--primary-dark) 52%, var(--primary) 100%);
+      color: #ffffff;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 28px 22px;
+      animation: fadeIn 0.35s ease;
+    }
+    .club-splash-overlay.active {
+      display: flex;
+    }
+    .splash-logo-card {
+      width: 112px;
+      height: 112px;
+      border-radius: 28px;
+      background: rgba(255, 255, 255, 0.16);
+      border: 2px solid rgba(255, 255, 255, 0.35);
+      box-shadow: 0 20px 48px rgba(0, 0, 0, 0.32);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 3.2rem;
+      margin-bottom: 20px;
+      overflow: hidden;
+      backdrop-filter: blur(8px);
+      animation: splashPulse 1.8s ease-in-out infinite;
+    }
+    .splash-logo-card img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    @keyframes splashPulse {
+      0%, 100% { transform: scale(1); }
+      50% { transform: scale(1.04); }
+    }
+    .splash-club-title {
+      margin: 0 0 8px;
+      font-size: 1.75rem;
+      font-weight: 800;
+      letter-spacing: 0.2px;
+      text-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+    }
+    .splash-club-sub {
+      margin: 0 0 26px;
+      font-size: 0.96rem;
+      color: #ccfbf1;
+      max-width: 380px;
+      line-height: 1.6;
+    }
+    .splash-progress-bar {
+      width: 190px;
+      height: 5px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.2);
+      overflow: hidden;
+      margin-bottom: 18px;
+    }
+    .splash-progress-fill {
+      height: 100%;
+      width: 0%;
+      background: #5eead4;
+      border-radius: 999px;
+      animation: splashLoadFill 2.1s ease-out forwards;
+    }
+    @keyframes splashLoadFill {
+      from { width: 0%; }
+      to { width: 100%; }
+    }
+
+    /* Mobile Clean Auth + Guest Gate */
+    .mobile-welcome-brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      background: linear-gradient(135deg, var(--primary) 0%, var(--primary-dark) 100%);
+      color: #ffffff;
+      padding: 18px 20px;
+      border-radius: 20px;
+      margin-bottom: 16px;
+      box-shadow: 0 12px 28px rgba(15, 118, 110, 0.22);
+    }
+    .mobile-welcome-brand .mw-logo {
+      width: 60px;
+      height: 60px;
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.18);
+      border: 1.5px solid rgba(255, 255, 255, 0.3);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.9rem;
+      flex-shrink: 0;
+      overflow: hidden;
+    }
+    .mobile-welcome-brand .mw-logo img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .mobile-welcome-brand h1 {
+      margin: 0 0 3px;
+      font-size: 1.3rem;
+      font-weight: 800;
+    }
+    .mobile-welcome-brand p {
+      margin: 0;
+      font-size: 0.84rem;
+      opacity: 0.92;
+    }
+
+    /* Read-Only Guest Mode Visual Enforcement */
+    .guest-readonly-topbar {
+      background: linear-gradient(135deg, #92400e 0%, #b45309 100%);
+      color: #ffffff;
+      padding: 10px 16px;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 0.86rem;
+      font-weight: 700;
+      border-bottom: 2px solid #fcd34d;
+    }
+    .guest-readonly-topbar.show {
+      display: flex;
+    }
+    body.guest-readonly-mode #appShell input:disabled,
+    body.guest-readonly-mode #appShell select:disabled,
+    body.guest-readonly-mode #appShell textarea:disabled {
+      background: #f8fafc !important;
+      color: #334155 !important;
+      opacity: 0.92 !important;
+      cursor: not-allowed !important;
+      border-color: #cbd5e1 !important;
+    }
+    body[data-theme="dark"].guest-readonly-mode #appShell input:disabled,
+    body[data-theme="dark"].guest-readonly-mode #appShell select:disabled,
+    body[data-theme="dark"].guest-readonly-mode #appShell textarea:disabled {
+      background: #1e293b !important;
+      color: #cbd5e1 !important;
+    }
+    .guest-section-lock-note {
+      background: #fffbeb;
+      border: 1.5px solid #fcd34d;
+      color: #92400e;
+      border-radius: 12px;
+      padding: 10px 14px;
+      margin-bottom: 14px;
+      font-size: 0.86rem;
+      font-weight: 700;
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    body.guest-readonly-mode .guest-section-lock-note {
+      display: flex;
+    }
